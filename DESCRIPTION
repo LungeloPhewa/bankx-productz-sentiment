@@ -1,0 +1,41 @@
+Type: Project
+Package: bankxsentiment
+Title: Sentiment Analysis of BankX Product Z Tweets
+Version: 1.0.0
+Authors@R: person("Lungelo", "Phewa", email = "phewaln@gmail.com", role = c("aut", "cre"))
+Description: A reproducible quantitative analysis of simulated customer tweets
+    about BankX's Product Z: simulation, text preprocessing, lexicon-based and
+    supervised sentiment classification, neural networks, topic models and
+    statistical models for product decisions. This file declares the R
+    packages the project uses; renv.lock records the exact versions.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Imports:
+    dplyr,
+    tidyr,
+    tibble,
+    purrr,
+    readr,
+    jsonlite,
+    stringr,
+    ggplot2,
+    patchwork,
+    scales,
+    Matrix,
+    slam,
+    tidytext,
+    topicmodels,
+    reshape2,
+    glmnet,
+    rpart,
+    nnet,
+    MASS,
+    yardstick,
+    keras3,
+    reticulate,
+    tensorflow,
+    targets,
+    knitr,
+    rmarkdown,
+    testthat,
+    renv

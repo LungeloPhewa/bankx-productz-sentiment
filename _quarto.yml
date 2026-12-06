@@ -1,0 +1,66 @@
+project:
+  type: book
+  output-dir: _book
+  execute-dir: project
+
+book:
+  title: "Listening to Product Z"
+  subtitle: "A reproducible statistical analysis of customer sentiment on social media for BankX"
+  author: "Lungelo Phewa"
+  date: today
+  date-format: "D MMMM YYYY"
+  repo-url: https://github.com/LungeloPhewa/bankx-productz-sentiment
+  repo-actions: [source, issue]
+  search: true
+  chapters:
+    - index.qmd
+    - chapters/01-introduction.qmd
+    - chapters/02-data.qmd
+    - chapters/03-preprocessing.qmd
+    - chapters/04-exploration.qmd
+    - chapters/05-lexicon.qmd
+    - chapters/06-supervised.qmd
+    - chapters/07-neural.qmd
+    - chapters/08-topics.qmd
+    - chapters/09-insights.qmd
+    - chapters/10-reproducibility.qmd
+    - chapters/11-conclusion.qmd
+    - chapters/references.qmd
+  appendices:
+    - chapters/A-code-reference.qmd
+    - chapters/B-ai-statement.qmd
+
+bibliography: references.bib
+link-citations: true
+
+execute:
+  echo: true
+  warning: false
+  message: false
+  freeze: false
+  cache: false
+
+knitr:
+  opts_chunk:
+    fig.align: center
+    fig.width: 8
+    fig.height: 4.5
+    dpi: 120
+    comment: "#>"
+
+format:
+  html:
+    theme:
+      light: cosmo
+      dark: darkly
+    code-fold: show
+    code-summary: "Show code"
+    code-tools: true
+    code-link: false
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    html-math-method: mathjax
+    fig-cap-location: bottom
+    tbl-cap-location: top
+    embed-resources: false

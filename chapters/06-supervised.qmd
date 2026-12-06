@@ -1,0 +1,149 @@
+# Supervised classification with bag-of-words {#sec-supervised}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+tar_load(c(labelled, bow_experiments, bow_best, bow_final))
+```
+
+Supervised methods learn $\hat p(c \mid \mathbf{w}_d)$ from the annotated tweets. Following @kazmaier2020 and @pang2002, we cross three document representations with two n-gram ranges and three classifiers, choose a configuration on a validation split, and report it once on an untouched test split.
+
+## Data splitting
+
+The `r nrow(labelled)` annotated tweets are split **stratified by label** into training (60%), validation (20%) and test (20%) sets:
+
+```{r}
+#| label: tbl-split
+#| tbl-cap: "Annotated tweets by split and label."
+labelled |> count(split, label) |> pivot_wider(names_from = label, values_from = n) |> kable_bankx()
+```
+
+The vocabulary, the IDF weights, the penalty $\lambda$ and the tree complexity are all estimated from the training split alone. The validation split is used only to choose between configurations. The test split is used once, at the end. This separation is what makes the reported test performance an honest estimate of generalisation to *new tweets from the same population*. It does not cover new time periods or new kinds of complaint (see @sec-conclusion).
+
+```{r}
+#| echo: false
+show_source("split_labelled", "R/05_features.R")
+```
+
+## Representations
+
+Let $n_{dj}$ be the count of term $j$ in tweet $d$, $L_d = \sum_j n_{dj}$, $N_{\text{tr}}$ the number of training tweets and $\text{df}_j$ the number of training tweets that contain term $j$. Three document models are compared [@kazmaier2020]:
+
+| Representation | Entry $x_{dj}$ |
+|---|---|
+| Bernoulli (presence) | $\mathbb{1}\{n_{dj} > 0\}$ |
+| Multinomial (counts) | $n_{dj}$ |
+| TF-IDF | $\dfrac{n_{dj}}{L_d}\cdot \log\dfrac{N_{\text{tr}}}{\text{df}_j}$ |
+
+: Document representations. {#tbl-reps}
+
+The IDF factor $\log(N/\text{df}_j)$ is zero for a term that appears in every document and grows as the term becomes rarer. Terms that are frequent in a tweet but rare across the corpus therefore get the most weight. Two n-gram ranges are used: **unigrams**, and **unigrams plus bigrams** of consecutive retained tokens (so `not_happy` is a feature). The vocabulary is the $k = 500$ terms with the highest training document frequency among those with $\text{df}_j \ge 3$.
+
+```{r}
+#| echo: false
+show_source("represent", "R/05_features.R")
+```
+
+## Classifiers
+
+### Naive Bayes
+
+Naive Bayes assumes that features are conditionally independent given the class. For the **multinomial** event model [@mccallum1998],
+$$
+\log p(c \mid \mathbf{x}) \stackrel{c}{=} \log\hat\pi_c + \sum_{j=1}^V x_j \log\hat\theta_{cj},\qquad
+\hat\theta_{cj} = \frac{\sum_{d: y_d = c} x_{dj} + \alpha}{\sum_{j'}\sum_{d: y_d = c} x_{dj'} + \alpha V},
+$$
+where $\alpha > 0$ is Laplace smoothing; without it, a term never seen in class $c$ would force $p(c \mid \mathbf{x}) = 0$. For the **Bernoulli** event model, absent terms also contribute evidence:
+$$
+\log p(c \mid \mathbf{x}) \stackrel{c}{=} \log\hat\pi_c + \sum_j \big[x_j\log\hat p_{cj} + (1 - x_j)\log(1 - \hat p_{cj})\big],\qquad \hat p_{cj} = \frac{\text{df}_{cj} + \alpha}{N_c + 2\alpha}.
+$$
+Posterior probabilities are obtained with the log-sum-exp trick, $p(c \mid \mathbf{x}) = \exp\{s_c - m\} / \sum_{c'}\exp\{s_{c'} - m\}$ with $m = \max_c s_c$. The classifier is implemented from first principles and unit-tested against a hand calculation (`tests/testthat/test-models.R`).
+
+```{r}
+#| echo: false
+show_source("fit_naive_bayes", "R/06_models.R")
+```
+
+### Penalised multinomial logistic regression (maximum entropy)
+
+The multinomial logit model
+$$
+p(c \mid \mathbf{x}) = \frac{\exp(\beta_{0c} + \mathbf{x}^\top\boldsymbol\beta_c)}{\sum_{c'}\exp(\beta_{0c'} + \mathbf{x}^\top\boldsymbol\beta_{c'})}
+$$
+is fitted by minimising the elastic-net penalised negative log-likelihood [@friedman2010]
+$$
+-\frac{1}{N}\sum_{d}\log p(y_d \mid \mathbf{x}_d) + \lambda\Big[\tfrac{1 - a}{2}\|\mathbf{B}\|_F^2 + a\sum_{c,j}|\beta_{cj}|\Big],
+$$
+with $a = 0.5$. The $\ell_1$ part sets most of the $3 \times 500$ coefficients exactly to zero (feature selection). The $\ell_2$ part stabilises correlated features such as `not` and `not_working`. The penalty $\lambda$ is chosen by 5-fold cross-validated multinomial deviance on the training split.
+
+```{r}
+#| echo: false
+show_source("fit_maxent", "R/06_models.R")
+```
+
+### Classification tree
+
+A CART tree [@breiman1984] partitions the feature space with binary splits that minimise the Gini impurity $G = \sum_c \hat p_c(1 - \hat p_c)$. It is then pruned back at the complexity parameter that minimises the 10-fold cross-validated error. Trees were the classifier used for bag-of-words features in the lecture notes.
+
+## Multiclass AUC
+
+Besides the metrics of @sec-lexicon, we report the Hand–Till multiclass AUC [@handtill2001], the average over all class pairs of a symmetrised pairwise AUC:
+$$
+M = \frac{2}{|\mathcal{C}|(|\mathcal{C}| - 1)}\sum_{i<j}\frac{\hat A(i \mid j) + \hat A(j \mid i)}{2},
+$$
+where $\hat A(i \mid j)$ is the probability that a randomly chosen tweet of class $i$ gets a higher $\hat p(i \mid \cdot)$ than a randomly chosen tweet of class $j$. AUC measures ranking quality, independent of the classification threshold.
+
+## Validation results
+
+```{r}
+#| label: tbl-experiments
+#| tbl-cap: "Validation-set performance of all 18 configurations (sorted by macro-F1)."
+bow_experiments |> arrange(desc(macro_f1)) |> kable_bankx()
+```
+
+```{r}
+#| label: fig-experiments
+#| fig-cap: "Validation macro-F1 by representation, n-gram range and classifier."
+bow_experiments |>
+  ggplot(aes(representation, macro_f1, colour = model, shape = ngram)) +
+  geom_point(size = 3, position = position_dodge(width = 0.4)) +
+  labs(x = "Representation", y = "Validation macro-F1", colour = NULL, shape = NULL)
+```
+
+The ranking matches the literature [@pang2002; @kazmaier2020]. Penalised logistic regression comes first, naive Bayes a close second, and single trees a distant third: a tree can only split on a few words, but sentiment is spread across many weak cues. The representation matters little for the linear models. Short tweets rarely repeat a word, so counts and presence are nearly identical, and the IDF weights change little after penalisation. Adding bigrams does not help with $k = 500$, because the bigrams displace unigrams from the fixed-size vocabulary.
+
+## Test results
+
+The selected configuration (`r bow_best$model`, `r bow_best$ngram`, `r bow_best$representation`) is refitted on training plus validation data and evaluated once on the test split:
+
+```{r}
+#| label: tbl-bow-test
+#| tbl-cap: "Test performance of the selected bag-of-words model against the annotated labels and against the true simulated sentiment."
+bind_rows(
+  mutate(bow_final$metrics_label, reference = "annotated label"),
+  mutate(bow_final$metrics_truth, reference = "true sentiment")
+) |> relocate(reference) |> kable_bankx()
+```
+
+Performance against the **true** sentiment is higher than against the annotations. As derived in @sec-data, label noise in the test set makes annotation-based accuracy an underestimate of true accuracy.
+
+```{r}
+#| label: fig-coef
+#| fig-cap: "Largest non-zero elastic-net coefficients per class (selected model refitted on train + validation)."
+#| fig-height: 6
+if (inherits(bow_final$model, "glmnet_fit")) {
+  maxent_coefficients(bow_final$model) |>
+    group_by(class) |>
+    slice_max(abs(beta), n = 10) |>
+    ungroup() |>
+    mutate(term = tidytext::reorder_within(term, beta, class)) |>
+    ggplot(aes(beta, term, fill = beta > 0)) +
+    geom_col(show.legend = FALSE) +
+    tidytext::scale_y_reordered() +
+    facet_wrap(~class, scales = "free_y") +
+    labs(x = expression(hat(beta)[cj]), y = NULL)
+}
+```
+
+The model learns domain polarity that the lexicon misses (`num`, *declined*, *queue*), keeps negation as a signal in its own right, and learns that question framing signals neutrality.

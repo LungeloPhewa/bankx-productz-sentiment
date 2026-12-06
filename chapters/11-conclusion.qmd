@@ -1,0 +1,45 @@
+# Conclusion {#sec-conclusion}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+tar_load(c(model_comparison, deployed, lexicon_eval_test, topic_agreement_mou, lda_k,
+           its_app, engagement, priority, channel_or))
+best <- model_comparison |> slice_max(macro_f1, n = 1)
+lex  <- model_comparison |> filter(grepl("exicon", model)) |> slice_max(macro_f1, n = 1)
+```
+
+## Summary of findings
+
+**Methods.** On `r format(6000, big.mark = ",")` simulated tweets about Product Z, standard text-analysis methods were compared under a generating process whose truth is known.
+
+* A lexicon approach (Bing plus a domain lexicon, with a negation window) reached a test macro-F1 of `r sprintf("%.3f", lex$macro_f1)`. It does not need training labels, but it fails on sarcasm, contrast and domain words.
+* Supervised bag-of-words models and neural sequence models performed similarly. The best on test was `r best$model` (macro-F1 `r sprintf("%.3f", best$macro_f1)`). The differences among supervised models are within about one standard error, so the choice of model matters less than having labelled data at all.
+* For topics, the mixture of unigrams fitted by EM recovered the true aspects better than LDA (ARI `r sprintf("%.2f", topic_agreement_mou$ari)`, $K =$ `r lda_k$k` chosen by BIC). The one-topic-per-document assumption suits tweets.
+
+**Product decisions.**
+
+1. **Fees** account for the largest share of negative conversation. The September fee increase raised negativity.
+2. The **App v2.0** release raised the odds of a negative app tweet by a factor of about `r round(exp(coef(its_app$fit)["d1"]), 1)`. Android users were affected far more (odds ratio `r sprintf("%.2f", channel_or$odds_ratio[1])`), and the hot-fix reversed most of the damage.
+3. **Negative tweets are amplified.** They receive about `r round(engagement$coefficients$irr[2], 1)` times the likes of neutral tweets, so complaints travel further than their count suggests.
+4. **Rewards** are the main source of positive sentiment and a lever for retaining customers.
+
+## Why simulate?
+
+Real tweet corpora are restricted by platform terms, and their "true" sentiment is unknown. Simulation from an explicit hierarchical model (@sec-data) made it possible to:
+
+* measure the bias of label-based evaluation caused by annotator noise;
+* check that topic models recover the aspects they claim to find;
+* check that the GLMs recover the planted effects (the event jumps, segment effects, the engagement IRR and dispersion $\theta$);
+* publish every input openly on GitHub.
+
+The cost is **external validity**. Real customers write more varied and less templated text, so all accuracies here are optimistic. The value of the exercise is the *workflow*: it can be pointed at a real feed by replacing `data/raw/` and re-running `make all`.
+
+## Limitations and extensions
+
+* **Distribution shift.** The classifiers are evaluated on tweets from the same period and generator. In production, language drifts. A monthly re-annotated sample, monitored with a two-proportion test on accuracy, would detect drift.
+* **Causality.** The interrupted time series assumes no other change coincided with each event. A staged roll-out of the next release would give experimental evidence.
+* **Uncertainty propagation.** The insight models treat the deployed classifier's labels as observed. A misclassification-adjusted likelihood, or multiple imputation of labels from the predicted class probabilities, would propagate classification error into the GLM standard errors.
+* **Models.** Transformer models (e.g. a fine-tuned BERT), aspect-based sentiment models that estimate sentiment *per topic within a tweet*, and the biterm topic model for short texts are natural next steps.
+* **Reproducibility.** Pinning the Docker base image by digest and archiving the built image would remove the remaining dependence on external package repositories (@sec-repro).

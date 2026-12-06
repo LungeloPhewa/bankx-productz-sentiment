@@ -1,0 +1,107 @@
+# Text preprocessing {#sec-preprocessing}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+tar_load(c(corpus, tokens, vocab_reduction, zipf, zipf_fit))
+```
+
+Text is unstructured, varies in length and is full of noise: URLs, mentions, emojis, abbreviations and typos. Before any model is fitted, each tweet is mapped to a sequence of tokens. Every step is a function in `R/02_preprocess.R`. Its effect on the vocabulary size $V$ is measured, as @kazmaier2020 do in their Table 1.
+
+## Regular expressions
+
+A regular expression defines a *language*: a set of strings $\mathcal{L}(r) \subseteq \Sigma^*$ over an alphabet $\Sigma$, built from literals by union ($r_1 | r_2$), concatenation ($r_1 r_2$) and Kleene star ($r^*$). The quantifiers used below are shorthand: $r^+ = rr^*$, $r? = (\varepsilon | r)$, and $r\{m,n\}$ for between $m$ and $n$ repetitions. The cleaning steps use four patterns.
+
+| Pattern | Role | Example match |
+|---|---|---|
+| `(https?://\S+)\|(www\.\S+)\|&amp;\|&lt;\|&gt;` | URLs and HTML entities | `https://t.co/x1y2` |
+| `[^\w_#@']` | **split** on anything that is not a word character, `#`, `@` or `'` | spaces, punctuation |
+| `[0-9]` (counted) | digits, for grouping numbers | `r250`, `503` |
+| `\b(please)\b` etc. | whole-word abbreviation / synonym handling | `please` but not `pleased` |
+
+: Regular expressions used in preprocessing. {#tbl-regex}
+
+The tokenisation pattern is the one used in the lecture notes for tweets. Because `#`, `@` and the apostrophe are excluded from the split set, hashtags (`#fail`), mentions (`@bankx`) and contractions (`don't`) survive as single tokens. These carry meaning on Twitter.
+
+```{r}
+#| echo: false
+show_source("clean_text", "R/02_preprocess.R")
+```
+
+## Number grouping and abbreviation expansion
+
+Amounts, durations and error codes ("R250", "45", "503") are rarely informative individually and inflate $V$. Following @kazmaier2020, a token $w$ is replaced by `num` when it contains more digits than non-digits:
+$$
+\#\{\text{digits in } w\} > |w| - \#\{\text{digits in } w\}.
+$$
+So `r250` and `503` become `num`, while `gr8` and `2day` stay text and are then normalised by the abbreviation dictionary (the inverse of the simulator's noise channel).
+
+```{r}
+#| echo: false
+show_source("group_numbers", "R/02_preprocess.R")
+```
+
+## Stop words: an amended list
+
+Stop-word lists are built for information retrieval, not sentiment. The tidytext list, which combines SMART, Snowball and Onix, contains words that carry polarity in the Bing lexicon:
+
+```{r}
+polar_stop_words()
+```
+
+Removing *good*, *great*, *best*, *like*, *sorry* or *work(s)* would delete sentiment before any model sees it. Removing *not*, *never* or *no* would reverse it ("not working" → "working"). @kazmaier2020 make the same observation and keep negations and intensifiers. The **amended list** used here is
+$$
+\mathcal{S}_{\text{amended}} = \mathcal{S}_{\text{tidytext}} \setminus \big(\mathcal{K} \cup \mathcal{P}_{\text{Bing}}\big),
+$$
+where $\mathcal{K}$ contains negations, intensifiers and contrastive words (*not, never, no, but, very, too, still, …*) and $\mathcal{P}_{\text{Bing}}$ is the set of polar words in the Bing lexicon.
+
+```{r}
+#| echo: false
+show_source("amended_stop_words", "R/02_preprocess.R")
+```
+
+## Tokenisation into tidy text
+
+Tidy text has one token per row, and each row keeps the tweet identifier and the token's original position. The position is needed later for negation windows and for building sequences for the neural networks.
+
+```{r}
+#| echo: false
+show_source("tokenise_tweets", "R/02_preprocess.R")
+```
+
+```{r}
+#| label: tbl-tokens
+#| tbl-cap: "The first tokens of one tweet before and after preprocessing."
+ex <- corpus |> filter(tweet_id == "PZ00042")
+ex$text
+tokens |> filter(tweet_id == "PZ00042") |> kable_bankx()
+```
+
+## Effect on the vocabulary
+
+```{r}
+#| label: tbl-vocab
+#| tbl-cap: "Number of distinct types after cumulatively applying each preprocessing step (cf. Table 1 of Kazmaier and van Vuuren, 2020). Step 4 replaces the full stop-word list of step 3 by the amended list."
+vocab_reduction |>
+  mutate(change = types - lag(types)) |>
+  kable_bankx()
+```
+
+The biggest single reduction comes from **case normalisation**, as it does for @kazmaier2020. Swapping the full stop list for the amended list (step 3 → 4) puts back `r vocab_reduction$types[4] - vocab_reduction$types[3]` types; these are the polar words and negations that the full list would have removed. The final vocabulary has `r dplyr::n_distinct(tokens$word)` types across `r format(nrow(tokens), big.mark = ",")` tokens.
+
+## Zipf's law
+
+For natural language the frequency $f(r)$ of the $r$-th most common word follows approximately a power law [@zipf1949],
+$$
+f(r) \approx C r^{-s} \quad\Longleftrightarrow\quad \log f(r) = \log C - s \log r,
+$$
+with $s \approx 1$. Fitting the log–log relationship by least squares over ranks 5–300 (excluding the head and the hapax tail) gives $\hat s =$ `r round(zipf_fit$s, 3)` with $R^2 =$ `r round(summary(zipf_fit$fit)$r.squared, 3)`.
+
+```{r}
+#| label: fig-zipf
+#| fig-cap: "Rank–frequency plot on log–log axes with the fitted Zipf line. The flattened head and the truncated tail reflect the simulator's finite phrase banks."
+plot_zipf(zipf, zipf_fit)
+```
+
+The simulated corpus is roughly Zipfian in its middle ranges. Its tail is shorter than real Twitter text because the phrase banks are finite. This is the main way the synthetic data differ from real data, and it makes every classifier's task somewhat easier than it would be in production.

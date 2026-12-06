@@ -1,0 +1,19 @@
+# R / RStudio
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+
+# Generated outputs (reproduced by `make all`)
+_targets/
+outputs/
+_book/
+_freeze/
+.quarto/
+/.luarc.json
+
+# OS
+.DS_Store
+
+/.quarto/
+**/*.quarto_ipynb

@@ -1,0 +1,126 @@
+# Neural sequence models {#sec-neural}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+tar_load(c(nn, model_comparison, deployed, labelled, corpus))
+```
+
+Bag-of-words discards word order, so "great, locked out again" and "locked out? no, great again" look identical. Neural sequence models read the tweet in order. Following the neural-network lectures and @kazmaier2020, whose best model was a CNN, three architectures are compared. All are built with `keras3` and share an embedding layer.
+
+## Input encoding
+
+Each tweet becomes a sequence of integer token indices $(u_{d1}, \dots, u_{dT})$ with $T = 30$. Stop words are **kept**, because function words like *not* and *but* are exactly what a sequence model can use. Index 0 is padding and index 1 marks tokens that are out of vocabulary; the index is built from training tweets only (tokens seen at least twice).
+
+## Architectures
+
+**Embedding.** A learned matrix $\mathbf{E} \in \mathbb{R}^{|\mathcal V| \times p}$ (here $p = 32$) maps token $u$ to the vector $\mathbf{e}_u = \mathbf{E}_{u\cdot}$. Similar words end up with nearby vectors because nearby vectors reduce the loss.
+
+**(i) Embedding + pooling (`embed_pool`).** Average the embeddings, then apply a dense ReLU layer:
+$$
+\mathbf{h} = \text{ReLU}\Big(\mathbf{W}_1\,\tfrac{1}{T}\textstyle\sum_{t}\mathbf{e}_{u_t} + \mathbf{b}_1\Big).
+$$
+This is a smooth, learned analogue of a bag-of-words model.
+
+**(ii) 1D convolution (`cnn`)** [@kim2014]. $F = 64$ filters of width $h = 3$ slide over the sequence, each acting as a learned trigram detector:
+$$
+c_{f,t} = \text{ReLU}\big(\langle \mathbf{K}_f, [\mathbf{e}_{u_t}; \mathbf{e}_{u_{t+1}}; \mathbf{e}_{u_{t+2}}]\rangle + b_f\big),\qquad h_f = \max_t c_{f,t}.
+$$
+Global max pooling makes the representation invariant to *where* in the tweet the phrase occurs.
+
+**(iii) Bidirectional LSTM (`bilstm`)** [@hochreiter1997]. An LSTM updates a memory cell $\mathbf{c}_t$ through input, forget and output gates,
+$$
+\begin{aligned}
+\mathbf{i}_t, \mathbf{f}_t, \mathbf{o}_t &= \sigma(\mathbf{W}_{\{i,f,o\}}[\mathbf{h}_{t-1}; \mathbf{e}_{u_t}] + \mathbf{b}_{\{i,f,o\}}),\\
+\mathbf{c}_t &= \mathbf{f}_t \odot \mathbf{c}_{t-1} + \mathbf{i}_t \odot \tanh(\mathbf{W}_c[\mathbf{h}_{t-1}; \mathbf{e}_{u_t}] + \mathbf{b}_c),\qquad \mathbf{h}_t = \mathbf{o}_t \odot \tanh(\mathbf{c}_t),
+\end{aligned}
+$$
+and the final forward and backward states are concatenated. Padding is masked.
+
+All three end with dropout (rate 0.4) and a softmax output layer, $\hat{\mathbf p}_d = \text{softmax}(\mathbf{W}_o\mathbf{h} + \mathbf{b}_o)$. They are trained with Adam [@kingma2015] (learning rate $10^{-3}$, batch size 32) to minimise categorical cross-entropy,
+$$
+\mathcal{L} = -\frac{1}{N_{\text{tr}}}\sum_{d}\log \hat p_{d, y_d}.
+$$
+Early stopping monitors the validation loss (patience 4) and restores the best weights.
+
+```{r}
+#| echo: false
+show_source("build_sequence_model", "R/07_neural.R")
+```
+
+```{r}
+#| echo: false
+show_source("train_sequence_model", "R/07_neural.R")
+```
+
+## Training curves
+
+```{r}
+#| label: fig-history
+#| fig-cap: "Training and validation loss by epoch. Training stops when the validation loss has not improved for four epochs."
+purrr::imap_dfr(nn$models, ~ mutate(.x$history, arch = .y)) |>
+  filter(metric == "loss", !is.na(value)) |>
+  ggplot(aes(epoch, value, colour = data)) +
+  geom_line() +
+  facet_wrap(~arch) +
+  labs(x = "Epoch", y = "Cross-entropy loss", colour = NULL)
+```
+
+## Results
+
+```{r}
+#| label: tbl-nn
+#| tbl-cap: "Neural models: number of parameters, validation and test performance (annotated labels), and test accuracy against the true sentiment."
+purrr::imap_dfr(nn$models, function(r, a) {
+  tibble(architecture = a, parameters = r$n_params,
+         valid_macro_f1 = r$valid$macro_f1, test_accuracy = r$test$accuracy,
+         test_macro_f1 = r$test$macro_f1, test_auc = r$test$auc,
+         test_accuracy_truth = r$test_truth$accuracy)
+}) |> kable_bankx()
+```
+
+## Comparison of all model families
+
+```{r}
+#| label: tbl-comparison
+#| tbl-cap: "Test-set comparison of all model families (annotated labels). The lexicon has no probabilistic output and therefore no AUC."
+kable_bankx(model_comparison)
+```
+
+```{r}
+#| label: fig-comparison
+#| fig-cap: "Test macro-F1 by model family."
+model_comparison |>
+  ggplot(aes(macro_f1, reorder(model, macro_f1))) +
+  geom_col(fill = "#2E86C1") +
+  geom_text(aes(label = sprintf("%.3f", macro_f1)), hjust = 1.1, colour = "white") +
+  labs(x = "Test macro-F1", y = NULL)
+```
+
+The neural models and the penalised logistic regression are close. On this test split the CNN leads by about one point of macro-F1. With `r sum(labelled$split == "test")` test tweets, the standard error of an accuracy near 0.91 is about $\sqrt{0.91 \times 0.09 / 401} \approx 0.014$. Differences of this size between the supervised models are therefore **not** statistically meaningful. The gap to the lexicon (more than 25 points) clearly is.
+
+## Deployment
+
+The deployed model is chosen by **validation** macro-F1, so the test split plays no part in the choice:
+
+```{r}
+#| label: tbl-deploy
+#| tbl-cap: "Candidate models by validation macro-F1."
+kable_bankx(deployed$validation)
+```
+
+The `r deployed$choice` model is used to label the `r format(sum(!corpus$labelled), big.mark = ",")` unannotated tweets. Annotated tweets keep their human label. @kazmaier2020 follow the same deploy-then-analyse strategy.
+
+```{r}
+#| label: tbl-deploy-truth
+#| tbl-cap: "Accuracy of the deployed model on the unannotated tweets, by difficulty mechanism (true sentiment; available only because the data are simulated)."
+corpus |>
+  filter(!labelled) |>
+  left_join(deployed$predictions, by = "tweet_id") |>
+  group_by(difficulty) |>
+  summarise(n = n(), accuracy = mean(sentiment_pred == sentiment_true)) |>
+  kable_bankx()
+```
+
+Generic idioms ("here we go again", "about time", "fair enough"), whose polarity depends on context the tweet does not contain, are clearly the hardest case. Sarcasm, contrast and polar questions, which defeat the lexicon, are handled almost as well as clear tweets. This is partly an artefact of the simulation: the sarcastic templates recur, so the model can learn them from the training labels. Real sarcasm is far more varied, and this table should be read as an upper bound.

@@ -1,0 +1,173 @@
+# From sentiment to product decisions {#sec-insights}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+tar_load(c(analysis, its_app, drivers, engagement, priority, channel_or))
+```
+
+The deployed classifier labels every tweet (annotated tweets keep their human labels) and the topic model assigns every tweet to an aspect. This chapter uses generalised linear models to answer the product team's decision questions, with uncertainty attached.
+
+## Sentiment over time: a net sentiment index
+
+For day $t$ with $P_t$ positive and $N_t$ negative tweets, the **net sentiment index** is
+$$
+\text{NSI}_t = \frac{P_t - N_t}{P_t + N_t} \in [-1, 1].
+$$
+NSI is a ratio of small counts, so it is noisy day to day. @fig-nsi shows it together with a 14-day rolling version.
+
+```{r}
+#| label: fig-nsi
+#| fig-cap: "Daily net sentiment index (points) and its trailing 14-day moving average (line), with product events."
+nsi <- net_sentiment_index(analysis, "sentiment_final") |>
+  mutate(rolling = as.numeric(stats::filter(nsi, rep(1 / 14, 14), sides = 1)))
+ggplot(nsi, aes(date)) +
+  geom_point(aes(y = nsi), alpha = 0.3, size = 0.8) +
+  geom_line(aes(y = rolling), linewidth = 0.8) +
+  geom_hline(yintercept = 0, colour = "grey50") +
+  geom_vline(data = PRODUCT_EVENTS, aes(xintercept = start), linetype = "dashed", colour = "#2E86C1") +
+  labs(x = NULL, y = expression(NSI[t]))
+```
+
+```{r}
+#| label: fig-topic-month
+#| fig-cap: "Monthly share of negative tweets by topic group."
+analysis |>
+  filter(topic_group != "unassigned") |>
+  mutate(month = as.Date(cut(date, "month"))) |>
+  group_by(month, topic_group) |>
+  summarise(neg_rate = mean(sentiment_final == "negative"), n = n()) |>
+  ggplot(aes(month, neg_rate, colour = topic_group)) +
+  geom_line() + geom_point(aes(size = n)) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = NULL, y = "Share negative", colour = "Topic", size = "Tweets")
+```
+
+## Did the App v2.0 release hurt sentiment? An interrupted time series
+
+Let $p_t$ be the probability that an app-topic tweet on day $t$ is negative. With release date $T_1$ (15 June) and hot-fix date $T_2$ (20 July), a segmented quasi-binomial regression [@bernal2017] is fitted:
+$$
+\text{logit}\,p_t = \beta_0 + \beta_1 t + \beta_2 D_{1t} + \beta_3 (t - T_1)D_{1t} + \beta_4 D_{2t} + \beta_5 (t - T_2)D_{2t},
+$$
+where $D_{it} = \mathbb{1}\{t \ge T_i\}$ and $t$ is measured in months. $\beta_2$ and $\beta_4$ are **level changes** at release and at the fix; $\beta_3$ and $\beta_5$ are **slope changes**. The quasi-binomial family keeps the logit mean structure, $E(Y_t) = n_tp_t$, but estimates a dispersion $\phi$ with $\text{Var}(Y_t) = \phi\, n_tp_t(1 - p_t)$, to allow for extra-binomial variation between days. Inference uses $t$-statistics with the estimated $\phi$.
+
+```{r}
+#| echo: false
+show_source("interrupted_time_series", "R/09_insights.R")
+```
+
+```{r}
+#| label: tbl-its
+#| tbl-cap: "Interrupted time series for daily negativity of app tweets (quasi-binomial; logit scale)."
+its_app$coefficients |>
+  mutate(odds_ratio = exp(estimate)) |>
+  kable_bankx()
+```
+
+```{r}
+#| label: fig-its
+#| fig-cap: "Daily share of negative app tweets (points sized by volume) with the fitted segmented model."
+ggplot(its_app$daily, aes(date)) +
+  geom_point(aes(y = neg / n, size = n), alpha = 0.35) +
+  geom_line(aes(y = fitted), colour = "#C0392B", linewidth = 1) +
+  geom_vline(xintercept = as.Date(c("2025-06-15", "2025-07-20")), linetype = "dashed") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = NULL, y = "Share of app tweets that are negative", size = "Tweets")
+```
+
+The release raised the odds of a negative app tweet by a factor of `r round(exp(coef(its_app$fit)["d1"]), 2)` (level change $\hat\beta_2 =$ `r round(coef(its_app$fit)["d1"], 2)`). The hot-fix lowered them by a factor of `r round(exp(-coef(its_app$fit)["d2"]), 2)` ($\hat\beta_4 =$ `r round(coef(its_app$fit)["d2"], 2)`). The slope changes are not distinguishable from zero. The estimated dispersion is $\hat\phi =$ `r round(its_app$dispersion, 2)`. In the simulation the planted effect is a jump of about $+1.6$ (Android) and $+0.6$ (other channels) in the log-odds *relative to neutral*. The estimate of about $+1.1$ for negative versus not-negative, averaged over channels, is consistent with this.
+
+**Who was affected?** During the bug window, among app tweets:
+
+```{r}
+#| label: tbl-channel-or
+#| tbl-cap: "Negative app tweets during the v2.0 bug window: Android versus iOS. Odds ratio with a Wald 95% interval (0.5 added to each cell)."
+kable_bankx(channel_or)
+```
+
+The interval for the odds ratio, $\exp\{\log\widehat{OR} \pm 1.96\sqrt{\sum 1/n_{ij}}\}$, excludes 1. The release hurt Android users much more than iOS users, which points to a platform-specific defect.
+
+## What drives negative sentiment? A multinomial logit
+
+Holding the other factors fixed, how do topic, customer segment, channel and period shift sentiment? We fit a baseline-category logit with neutral as reference:
+$$
+\log\frac{P(Y_d = c \mid \mathbf{x}_d)}{P(Y_d = \text{neutral} \mid \mathbf{x}_d)} = \alpha_c + \mathbf{x}_d^\top\boldsymbol\beta_c,\qquad c \in \{\text{negative}, \text{positive}\}.
+$$
+Here $\exp(\beta_{cj})$ is a **relative risk ratio** (RRR): the multiplicative change in $P(Y = c)/P(Y = \text{neutral})$ for a one-unit change in $x_j$. The reference levels are the service topic, retail customers, iOS and the launch period.
+
+```{r}
+#| label: fig-drivers
+#| fig-cap: "Relative risk ratios (95% Wald intervals, log scale) from the multinomial logit of sentiment."
+#| fig-height: 6
+drivers$coefficients |>
+  filter(term != "(Intercept)") |>
+  ggplot(aes(rrr, reorder(term, rrr), colour = class)) +
+  geom_vline(xintercept = 1, colour = "grey50") +
+  geom_pointrange(aes(xmin = lower, xmax = upper), position = position_dodge(width = 0.5)) +
+  scale_x_log10() +
+  scale_colour_manual(values = SENTIMENT_COLOURS) +
+  labs(x = "Relative risk ratio vs neutral (log scale)", y = NULL, colour = NULL)
+```
+
+Three groups of effects stand out.
+
+* **Topic.** Service (the reference) and fees have the highest odds of negative relative to neutral; the fees RRR for negative is close to 1. What sets fees apart is the *positive* side: the odds of a positive fee tweet are less than half those of a service tweet. Fees therefore have the highest negative *share* overall (@tbl-priority). Rewards lower the odds of a negative tweet by about 70% and raise the odds of a positive one.
+* **Segment.** Business and premium customers are more negative than retail customers, and students are more positive. These match the planted effects, so a defect costs most among high-value customers.
+* **Period.** Relative to the launch period, the v2.0 bug window raised the negative odds by about 60%, the fee increase raised them by about 27%, and the cashback boost raised the positive odds by about 60%. Channel has no effect once topic and period are controlled for. The Android effect is confined to app tweets during the bug window, which is why it shows in @tbl-channel-or but not here.
+
+## Do negative tweets travel further? A negative binomial model of engagement
+
+Likes are overdispersed counts. We fit
+$$
+L_d \sim \text{NB}(\mu_d, \theta),\qquad \text{Var}(L_d) = \mu_d + \frac{\mu_d^2}{\theta},\qquad \log\mu_d = \gamma_0 + \gamma_1\mathbb{1}\{\text{neg}\} + \gamma_2\mathbb{1}\{\text{pos}\} + \gamma_3\log(1 + F_d) + \boldsymbol\gamma_4^\top\text{channel}_d,
+$$
+by maximum likelihood [@venables2002]. Then $\exp(\gamma_j)$ is an **incidence rate ratio** (IRR).
+
+```{r}
+#| label: tbl-engagement
+#| tbl-cap: "Negative binomial model of likes: incidence rate ratios with 95% Wald intervals."
+engagement$coefficients |> kable_bankx()
+```
+
+The estimated dispersion is $\hat\theta =$ `r round(engagement$theta, 2)` (the simulation uses $\theta = 0.9$). The likelihood-ratio test of the Poisson model ($\theta = \infty$, a boundary value, so the $\chi^2_1$ p-value is halved) gives a statistic of `r format(round(engagement$lr_stat), big.mark = ",")`: overwhelming evidence of overdispersion, so a Poisson GLM would badly understate the standard errors. Negative tweets attract about `r round(engagement$coefficients$irr[2], 2)` times as many likes as neutral ones. **Complaints are amplified**, which makes them more costly than their raw count suggests.
+
+## Where to act first: a priority matrix
+
+For topic $k$ with volume share $v_k$ and negative rate $q_k$, the product $v_kq_k$ is the share of *all* tweets that are negative about topic $k$. It is a simple measure of how much of the total negative conversation the topic accounts for. The uncertainty in $q_k$ is given by a Wilson score interval [@wilson1927]:
+$$
+\frac{\hat q + \frac{z^2}{2n}}{1 + \frac{z^2}{n}} \pm \frac{z}{1 + \frac{z^2}{n}}\sqrt{\frac{\hat q(1 - \hat q)}{n} + \frac{z^2}{4n^2}}.
+$$
+
+```{r}
+#| label: tbl-priority
+#| tbl-cap: "Priority matrix by topic group."
+priority |>
+  mutate(across(c(volume_share, neg_rate, priority, neg_lower, neg_upper), ~ round(.x, 3))) |>
+  kable_bankx()
+```
+
+```{r}
+#| label: fig-priority
+#| fig-cap: "Volume share against negative rate (Wilson 95% intervals); bubble area is the mean likes of negative tweets. Dashed curves are iso-priority lines $v_kq_k = $ const."
+iso <- tidyr::expand_grid(v = seq(0.05, 0.35, by = 0.005), p = c(0.05, 0.08, 0.11)) |>
+  mutate(q = p / v) |> filter(q <= 1)
+ggplot(priority, aes(volume_share, neg_rate)) +
+  geom_line(data = iso, aes(v, q, group = p), linetype = "dashed", colour = "grey60") +
+  geom_errorbar(aes(ymin = neg_lower, ymax = neg_upper), width = 0) +
+  geom_point(aes(size = mean_likes_neg), colour = "#C0392B", alpha = 0.7) +
+  geom_text(aes(label = topic_group), vjust = -1.2, size = 3.5) +
+  scale_x_continuous(labels = scales::percent) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  labs(x = "Share of tweet volume", y = "Share negative", size = "Mean likes\n(negative)")
+```
+
+## Recommendations for Product Z
+
+1. **Fees: review and communicate.** Fees have the highest negative rate and the top priority score. The fee increase in September measurably raised negativity (period effect in @fig-drivers). Options include a fee cap for students, a clearer fee schedule in the app, and advance notice before changes.
+2. **App releases: protect Android.** The v2.0 release raised the odds of a negative app tweet by a factor of about three, mostly on Android. The bank should introduce staged roll-outs, Android device-matrix regression testing, and an automated rollback trigger tied to the NSI of app tweets.
+3. **Service: cut waiting.** One service topic is about waiting times ("minutes", "hold", "days ago"). Call-back options and published response-time targets address that sub-theme directly.
+4. **Rewards: double down.** Cashback is the main source of positive sentiment, and the October boost increased positivity. Rewards are a lever for retaining customers who are unhappy about fees.
+5. **Monitor continuously.** Run the deployed classifier daily on new tweets, track $\text{NSI}_t$ by topic with control limits, and re-annotate a monthly sample to detect drift in language or sentiment.
+
+These recommendations come from observational data. Event effects are estimated by interrupted time series, not by a randomised experiment, and tweeters are a self-selected sample of customers. The causal claims are therefore plausible but not proven. A/B tests of fee communication and staged app releases would provide stronger evidence.

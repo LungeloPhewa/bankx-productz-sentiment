@@ -1,0 +1,74 @@
+# Introduction {#sec-intro}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+```
+
+## Business problem
+
+Product Z is BankX's digital account. It has four parts: an app, a card with tap-to-pay and instant payments, a monthly fee, and a cashback programme. Customers who are frustrated by a failed payment or delighted by a cashback reward increasingly say so publicly on social media, not through formal complaint channels. @kazmaier2020 note that for $n$ customers there are $\binom{n}{2}$ possible customer-to-customer channels. Opinions therefore spread faster than any team can read them.
+
+The product team asks three questions:
+
+1. **How do customers feel about Product Z, and how is that changing?** (measurement)
+2. **What are they talking about when they are unhappy?** (diagnosis)
+3. **Which changes would most improve sentiment, and how sure are we?** (decision)
+
+Each question needs a different family of methods, and each method rests on modelling choices that should be stated mathematically and tested.
+
+## Sentiment analysis as a statistical problem
+
+Following @liu2012, an *opinion* is a quintuple
+$$
+(e_i,\; a_{ij},\; o_{ijk\ell},\; h_k,\; t_\ell),
+$$
+where $e_i$ is an entity (Product Z), $a_{ij}$ an aspect of that entity (fees, app, …), $o_{ijk\ell}$ the orientation (polarity) of the opinion, $h_k$ the opinion holder, and $t_\ell$ the time. Each tweet $d$ is treated as one opinion document. We model
+
+* the **polarity** $Y_d \in \mathcal{C} = \{\text{negative}, \text{neutral}, \text{positive}\}$: document-level polarity classification [@kazmaier2020];
+* the **aspect** $A_d \in \{1, \dots, K\}$ as a latent variable, recovered by topic models;
+* the **holder covariates** $\mathbf{x}_d$ (segment, channel, province, followers) and the **time** $t_d$, used to explain variation in $Y_d$ and in engagement.
+
+The polarity classifier is a function $\hat f: \text{text} \to \Delta^{|\mathcal C|-1}$ that maps a tweet to a probability vector on the simplex. Its quality is judged on held-out annotated tweets.
+
+## Two families of methods
+
+| | Lexicon-based | Supervised machine learning |
+|---|---|---|
+| Knowledge source | Prior polarity of words from a dictionary | Labelled examples $\{(\mathbf{w}_d, y_d)\}$ |
+| Model | $S_d = \sum_i v(w_{di})$, classify by sign | $\hat p(c \mid \mathbf{w}_d)$ learned by minimising a loss |
+| Strengths | No labels needed; transparent | Learns domain usage, context, negation |
+| Weaknesses | Domain-specific and contextual polarity [@kazmaier2020]; sarcasm | Needs annotation; can overfit; less transparent |
+
+: Lexicon-based versus supervised approaches. {#tbl-approaches}
+
+Both are implemented. The comparison quantifies how much is gained by learning from data in this setting.
+
+## Notation
+
+| Symbol | Meaning |
+|---|---|
+| $d = 1, \dots, N$ | tweets (documents); $N = 6{,}000$ |
+| $\mathbf{w}_d = (w_{d1}, \dots, w_{dL_d})$ | tokens of tweet $d$, length $L_d$ |
+| $V$ | vocabulary size; $j = 1, \dots, V$ indexes terms |
+| $n_{dj}$ | count of term $j$ in tweet $d$ |
+| $\mathbf{X} \in \mathbb{R}^{N \times V}$ | document–term matrix |
+| $y_d$ | annotated sentiment of tweet $d$; $y_d^\star$ its true simulated sentiment |
+| $K$ | number of topics; $\boldsymbol\beta_k$ the word distribution of topic $k$ |
+| $\boldsymbol\theta_d$ | topic proportions of tweet $d$ |
+
+: Notation used throughout. {#tbl-notation}
+
+## Structure of the report
+
+* @sec-data specifies the data generating process and simulates the corpus.
+* @sec-preprocessing covers regular expressions, tokenisation and vocabulary reduction.
+* @sec-exploration explores word use, distinctive terms and n-grams.
+* @sec-lexicon covers lexicon-based sentiment with negation handling.
+* @sec-supervised covers bag-of-words and TF-IDF representations with naive Bayes, penalised multinomial logistic regression and trees.
+* @sec-neural covers neural sequence models (embeddings, CNN, BiLSTM).
+* @sec-topics covers topic models (LDA, and the mixture of unigrams fitted by EM).
+* @sec-insights connects sentiment to product events, customer segments and engagement.
+* @sec-repro sets out the reproducibility design.
+* @sec-conclusion concludes.

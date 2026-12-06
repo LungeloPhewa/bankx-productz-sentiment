@@ -1,0 +1,6 @@
+# Python dependencies for the keras3 neural-network chapter.
+# Exact versions used to render the report; installed into /opt/venv in Docker.
+tensorflow==2.21.0
+keras==3.15.1
+numpy==2.4.6
+h5py==3.16.0

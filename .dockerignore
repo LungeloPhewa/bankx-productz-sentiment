@@ -1,0 +1,11 @@
+.git
+.Rproj.user
+.Rhistory
+.RData
+_targets
+outputs
+_book
+_freeze
+.quarto
+renv/library
+renv/staging

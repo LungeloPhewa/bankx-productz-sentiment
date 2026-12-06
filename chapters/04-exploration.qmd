@@ -1,0 +1,99 @@
+# Exploratory text analysis {#sec-exploration}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+tar_load(c(corpus, tokens, log_odds_sentiment, bigrams, labelled))
+```
+
+Exploration uses only information an analyst would actually have: the text, the metadata and the annotated labels of the 2,000 labelled tweets. The true sentiment is held back for validation.
+
+## What is being said
+
+```{r}
+#| label: fig-topwords
+#| fig-cap: "The 20 most frequent tokens after preprocessing (amended stop words removed)."
+tokens |>
+  count(word, sort = TRUE) |>
+  slice_head(n = 20) |>
+  ggplot(aes(n, reorder(word, n))) +
+  geom_col(fill = "grey40") +
+  labs(x = "Count", y = NULL)
+```
+
+As in @kazmaier2020, the most frequent terms are product and channel words (*product*, *bankx*, *app*, *fee*) together with the retained negations *not* and *no*, which the amended stop list deliberately keeps.
+
+## Comparing groups fairly: relative frequencies
+
+The labelled classes have different sizes, so raw counts would mostly reflect class size. Within each class $g$ we therefore use relative frequencies $\hat p_{wg} = y_{wg} / n_g$, where $y_{wg}$ is the count of word $w$ in class $g$ and $n_g = \sum_w y_{wg}$.
+
+```{r}
+#| label: fig-relfreq
+#| fig-cap: "Relative frequency of selected words by annotated sentiment."
+relative_frequencies(tokens, mutate(labelled, label = as.character(label)), "label") |>
+  filter(word %in% c("app", "fee", "cashback", "not", "no", "love", "slow", "declined", "great", "but")) |>
+  ggplot(aes(prop, reorder(word, prop), fill = group)) +
+  geom_col(position = "dodge") +
+  scale_fill_manual(values = SENTIMENT_COLOURS) +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Share of tokens in class", y = NULL, fill = NULL)
+```
+
+## Distinctive words: weighted log-odds with an informative Dirichlet prior
+
+Which words *distinguish* one sentiment class from the rest? A naive log-odds ratio is very noisy for rare words. @monroe2008 propose a model-based alternative. Treat the word counts of group $g$ as multinomial with a Dirichlet prior $\boldsymbol\alpha$ proportional to corpus frequencies, $\alpha_w = \alpha_0 \hat\pi_w$. The posterior-mean log-odds of word $w$ in group $g$ versus the rest is then
+$$
+\hat\delta_w^{(g)} = \log\frac{y_{wg} + \alpha_w}{n_g + \alpha_0 - y_{wg} - \alpha_w} - \log\frac{y_{w,-g} + \alpha_w}{n_{-g} + \alpha_0 - y_{w,-g} - \alpha_w},
+$$
+with approximate variance $\sigma^2(\hat\delta_w^{(g)}) \approx (y_{wg} + \alpha_w)^{-1} + (y_{w,-g} + \alpha_w)^{-1}$. Ranking words by the $z$-score $\hat\delta_w^{(g)} / \sigma(\hat\delta_w^{(g)})$ shrinks the estimates for rare words towards zero and penalises them for their uncertainty.
+
+```{r}
+#| echo: false
+show_source("weighted_log_odds", "R/03_explore.R")
+```
+
+```{r}
+#| label: fig-logodds
+#| fig-cap: "Most distinctive words for each annotated sentiment class (z-scores of the weighted log-odds, $\\alpha_0 = 1000$)."
+#| fig-height: 5
+plot_log_odds(log_odds_sentiment, k = 12)
+```
+
+The negative class is marked by emotive tokens (`emo_angry`, `#fail`, *smh*), by `num` (complaints quote amounts and waiting times) and by *not*. The positive class is marked by praise and by *no* ("no more queues", "no hidden charges"). This is a reminder that *no* is not a negative word on its own; what matters is what it negates. Neutral tweets are marked by question words and product names.
+
+## Bigrams
+
+Bigrams keep local word order. They are extracted from the cleaned but unfiltered text and then dropped only if either word is an (amended) stop word, so phrases such as *not working* survive.
+
+```{r}
+#| label: fig-bigrams
+#| fig-cap: "The 20 most frequent bigrams."
+bigrams |>
+  slice_head(n = 20) |>
+  ggplot(aes(n, reorder(ngram, n))) +
+  geom_col(fill = "#2E86C1") +
+  labs(x = "Count", y = NULL)
+```
+
+The most frequent bigrams name the product's aspects (*monthly fee*, *call centre*, *biometric login*, *instant payments*, *cashback boost*) and their measured pain points (*num minutes*, *num days*). This is the vocabulary the topic models in @sec-topics will organise.
+
+## Volume by sentiment over time
+
+```{r}
+#| label: fig-labelled-time
+#| fig-cap: "Weekly share of annotated tweets by sentiment (labelled subset only)."
+labelled |>
+  mutate(week = as.Date(cut(date, "week"))) |>
+  count(week, label) |>
+  group_by(week) |>
+  mutate(share = n / sum(n)) |>
+  ggplot(aes(week, share, fill = label)) +
+  geom_area() +
+  geom_vline(data = PRODUCT_EVENTS, aes(xintercept = start), linetype = "dashed") +
+  scale_fill_manual(values = SENTIMENT_COLOURS) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = NULL, y = "Share of labelled tweets", fill = NULL)
+```
+
+With only 2,000 labelled tweets the weekly shares are noisy. This is the motivation for building a classifier that can label all `r format(nrow(corpus), big.mark = ",")` tweets (@sec-lexicon to @sec-neural).

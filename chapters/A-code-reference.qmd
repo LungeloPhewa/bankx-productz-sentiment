@@ -1,0 +1,44 @@
+# Code reference {#sec-code}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+```
+
+This appendix lists every function in `R/` with its roxygen docstring, grouped by script. It is generated from the source files at render time, so it always matches the code that produced the report. The pipeline definition `_targets.R` is shown last.
+
+```{r}
+#| label: list-functions
+#| echo: false
+#| output: asis
+functions_in <- function(file) {
+  ex <- parse(file, keep.source = FALSE)
+  is_fun <- vapply(ex, function(e) {
+    is.call(e) && identical(as.character(e[[1]]), "<-") && is.call(e[[3]]) &&
+      identical(as.character(e[[3]][[1]]), "function")
+  }, logical(1))
+  vapply(ex[is_fun], function(e) as.character(e[[2]]), character(1))
+}
+for (f in list.files("R", pattern = "\\.R$", full.names = TRUE)) {
+  fns <- functions_in(f)
+  cat("\n## `", basename(f), "`\n\n", sep = "")
+  if (length(fns) == 0) {
+    cat("Constants only.\n")
+    next
+  }
+  cat("Functions: ", paste0("`", fns, "()`", collapse = ", "), ".\n\n", sep = "")
+  for (fn in fns) {
+    cat("### `", fn, "()`\n", sep = "")
+    cat(show_source(fn, f))
+  }
+}
+```
+
+## `_targets.R`
+
+```{r}
+#| echo: false
+#| class-output: r
+cat(readLines("_targets.R"), sep = "\n")
+```

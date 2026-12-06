@@ -1,0 +1,55 @@
+# Executive summary {.unnumbered}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+tar_load(c(corpus, model_comparison, deployed, priority, its_app, channel_or,
+           engagement, topic_agreement_mou, lda_k))
+best_test <- model_comparison |> slice_max(macro_f1, n = 1)
+lex_test <- model_comparison |> filter(grepl("Lexicon", model))
+top_pri <- priority |> slice_max(priority, n = 1)
+irr_neg <- engagement$coefficients |> filter(term == "sentiment_finalnegative")
+```
+
+::: {.callout-important}
+## Synthetic data
+All tweets in this report are **simulated**. BankX and Product Z are fictitious, and no real customer data or social-media content is used. The data generating process is specified in full in @sec-data, so every result can be compared against a known truth.
+:::
+
+**Context.** BankX launched *Product Z*, a digital transactional account with a companion app, card and cashback programme, on 1 February 2025. Customers have discussed it on social media ever since. As a quantitative analyst at the bank, the brief is to turn `r format(nrow(corpus), big.mark = ",")` tweets into evidence that can guide the next iteration of the product.
+
+**Approach.** The analysis follows a standard text-mining workflow, following @kazmaier2020:
+
+1. Simulate a realistic corpus from an explicit hierarchical generative model.
+2. Clean and tokenise the text with regular expressions and tidy-text principles.
+3. Measure sentiment with dictionaries, supervised bag-of-words / TF-IDF classifiers and keras3 neural networks.
+4. Discover the aspects customers discuss with topic models.
+5. Quantify drivers of sentiment and engagement with generalised linear models.
+
+Every number in this report is produced by a `targets` pipeline, and the whole build is defined by a pinned Docker image (@sec-repro).
+
+**Key findings.**
+
+- **Supervised models clearly beat dictionaries.** On held-out tweets, the best lexicon reaches a macro-F1 of `r round(lex_test$macro_f1, 3)`, while the best model (`r best_test$model`) reaches `r round(best_test$macro_f1, 3)`. The `r deployed$choice` network was selected on the validation set and deployed to all tweets.
+- **Fees are the most urgent problem; the app is close behind.** Ranking topics by the share of all tweets that are negative about them, `r top_pri$topic_group` comes first: `r pct(top_pri$neg_rate)` of its tweets are negative. The app generates the most volume.
+- **The App v2.0 release measurably hurt sentiment, and the hot-fix repaired it.** An interrupted time series estimates a jump in the log-odds of a negative app tweet of `r round(coef(its_app$fit)["d1"], 2)` at release and a drop of `r round(coef(its_app$fit)["d2"], 2)` at the fix. The damage was concentrated on Android: the odds ratio for a negative app tweet on Android versus iOS during the bug window is `r round(channel_or$odds_ratio, 2)` (95% CI `r round(channel_or$lower, 2)`–`r round(channel_or$upper, 2)`).
+- **Negative tweets travel further.** Holding followers and channel fixed, negative tweets receive `r round(irr_neg$irr, 2)` times as many likes as neutral ones (negative binomial IRR).
+- **Topics can be recovered from short texts if the model fits the medium.** With K = `r lda_k$k` chosen by BIC, a mixture of unigrams recovers the simulated aspects with an adjusted Rand index of `r round(topic_agreement_mou$ari, 2)`, better than LDA. This is consistent with one-topic-per-document models for tweets [@yin2014].
+
+**Recommendations for Product Z** (detailed in @sec-insights):
+
+1. Review the fee structure, or explain it more clearly, before the next pricing change.
+2. Add Android-specific regression testing and staged roll-outs to app releases.
+3. Monitor a daily net sentiment index with alerts.
+4. Keep investing in the cashback programme, which is the main source of positive sentiment.
+
+## How to read and reproduce this report {.unnumbered}
+
+The book is generated from the repository with one command:
+
+```bash
+make docker-build && make docker-run    # or, with R set up locally: make all
+```
+
+Each chapter shows the code that produced its results. The functions themselves live in documented scripts in `R/`, and their source is printed where they are used (and collected in @sec-code). Mathematical definitions precede each method.

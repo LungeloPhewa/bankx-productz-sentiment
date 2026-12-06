@@ -1,0 +1,140 @@
+# Simulating the corpus {#sec-data}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+tar_load(corpus)
+```
+
+Real tweets about a bank's products cannot be redistributed in a public repository. Platform terms prohibit it, the tweets identify customers, and their true sentiment is unknown. We therefore **simulate** the corpus from an explicit generative model. This has three advantages:
+
+1. **Shareability.** Anyone can regenerate the exact data from a seed.
+2. **A ground truth.** The true sentiment $y^\star_d$ and true aspect $A_d$ of every tweet are known, so each method can be validated against the truth, not just against noisy annotations.
+3. **Planted effects.** Product events with known effect sizes are built in, so we can check that the inferential models recover them.
+
+The price is realism. The vocabulary is generated from phrase banks and is far smaller than real Twitter English. @sec-conclusion discusses what this implies.
+
+## The data generating process
+
+Tweets are generated independently given time. For each tweet $d$:
+
+**1. Posting date.** Dates are drawn from a non-homogeneous intensity on the days $t$ of 2025-02-01 to 2025-12-31,
+$$
+\lambda(t) = \underbrace{\big(14 + 40e^{-(t-t_0)/10}\big)}_{\text{launch decay}}\;\omega(t)\;\prod_{e}\big(1 + \kappa_e\,\mathbb{1}\{t \ge t_e\}\,e^{-(t-t_e)/\tau_e}\big),
+$$
+with a weekday factor $\omega(t) \in \{0.8, 1.05\}$ and bursts $e$ at the App v2.0 release, the fee increase and the cashback boost. The probability of posting on day $t$ is $\lambda(t)/\sum_s \lambda(s)$.
+
+**2. Holder covariates.** Segment $\sim \text{Cat}(0.30, 0.45, 0.15, 0.10)$ over (student, retail, premium, business); channel $\sim \text{Cat}(0.55, 0.35, 0.10)$ over (Android, iOS, web); province from population-like weights; followers $F_d \sim \text{LogNormal}(5, 1.4^2)$.
+
+**3. Aspect.** A multinomial logit with time-varying event shifts:
+$$
+P(A_d = a \mid t_d) = \pi_a(t_d) = \frac{\exp\{\theta_a + \delta_a(t_d)\}}{\sum_{a'} \exp\{\theta_{a'} + \delta_{a'}(t_d)\}}.
+$$
+For example, $\delta_{\text{app}}(t) = 1.2\cdot\mathbb{1}\{t \in [\text{release}, \text{fix})\}$ and $\delta_{\text{fees}}(t) = 1.0\cdot\mathbb{1}\{t \ge t_{\text{fee}}\}e^{-(t - t_{\text{fee}})/45}$.
+
+**4. True sentiment.** A baseline-category multinomial logit with neutral as reference:
+$$
+\log\frac{P(Y^\star_d = c)}{P(Y^\star_d = \text{neutral})} = \eta_{dc} = \alpha_{c,A_d} + \gamma_{c,\text{seg}_d} + \sum_m \psi_{cm}\, z_{dm}(t_d, A_d, \text{channel}_d),
+$$
+for $c \in \{\text{negative}, \text{positive}\}$, where the $z_{dm}$ are event-by-aspect interaction indicators. The most important planted effects are:
+
+| Effect | Log-odds (vs neutral) |
+|---|---|
+| App tweet during the v2.0 bug window, Android | $+1.6$ negative |
+| App tweet during the bug window, iOS/web | $+0.6$ negative |
+| App tweet after the hot-fix | $-0.4$ negative, $+0.5$ positive |
+| Fee tweet after the fee increase | $+0.9$ negative, $-0.5$ positive |
+| Rewards tweet after the cashback boost | $+0.8$ positive |
+
+: Planted effects in the sentiment model (see `sentiment_predictors()`). {#tbl-planted}
+
+**5. Text.** Conditional on $(A_d, Y^\star_d)$, the surface text is composed from aspect-by-sentiment phrase banks and then passed through a *noise channel*:
+
+$$
+\text{text}_d = \text{noise}\Big(\text{opener} \oplus \text{core}(A_d, Y^\star_d) \oplus \text{context}(A_d) \oplus \text{clause} \oplus \text{closer}(Y^\star_d) \oplus \text{hashtags} \oplus \text{URL}\Big).
+$$
+
+To make the problem realistically hard, a fraction of tweets is generated from five *difficulty mechanisms*:
+
+* **sarcasm** (12% of negative tweets): positive words, negative meaning ("love waiting 45 minutes on hold");
+* **contrast** (15% of opinionated tweets): an opposite-polarity clause joined with *but*;
+* **polar questions** (35% of neutral tweets): questions that contain polar words ("how do I fix a declined card");
+* **generic** (10%): idioms with little aspect information ("here we go again");
+* **lexical noise**: synonym substitution, abbreviations (*please* → *pls*), adjacent-character typos, elongation and shouting.
+
+**6. Engagement.** Likes follow a negative binomial with log-linear mean,
+$$
+L_d \sim \text{NB}\big(\mu_d,\ \theta = 0.9\big),\qquad \log\mu_d = 0.4 + 0.7\,\mathbb{1}\{Y^\star_d = \text{neg}\} + 0.2\,\mathbb{1}\{Y^\star_d = \text{pos}\} + 0.25\log(1 + F_d) + 0.5\,\mathbb{1}\{\text{sarcastic}\},
+$$
+and retweets $R_d \mid L_d \sim \text{Bin}(L_d, \rho_d)$ with $\rho_d = 0.18$ for negative tweets and $0.08$ otherwise.
+
+**7. Annotation.** A random subset of $n = 2{,}000$ tweets is labelled by simulated annotators, mimicking the protocol of @kazmaier2020. Two annotators label each tweet independently. Annotator $r$ reports the truth with probability $q_d$, where $q_d = 0.94$ for clear tweets and $0.75$ for hard ones. Errors fall on *neutral* with probability $0.6$. If the two disagree, a third annotator breaks the tie by majority vote. The resulting label $y_d$ is a noisy version of $y_d^\star$.
+
+All steps are implemented in `R/01_simulate.R`. The top-level function is:
+
+```{r}
+#| echo: false
+show_source("simulate_tweets", "R/01_simulate.R")
+```
+
+The corpus is generated once by `data-raw/simulate_corpus.R` and saved, with an MD5 checksum, to `data/raw/`. The pipeline reads the saved file and never regenerates it (@sec-repro).
+
+## A first look at the corpus
+
+```{r}
+#| label: tbl-sample
+#| tbl-cap: "Ten randomly chosen simulated tweets with their true aspect and sentiment."
+set_rng(1)
+corpus |>
+  slice_sample(n = 10) |>
+  select(tweet_id, date, text, aspect_true, sentiment_true) |>
+  kable_bankx()
+```
+
+```{r}
+#| label: tbl-composition
+#| tbl-cap: "Corpus composition: true sentiment by aspect (row percentages) and counts."
+corpus |>
+  count(aspect_true, sentiment_true) |>
+  group_by(aspect_true) |>
+  mutate(share = n / sum(n)) |>
+  select(-n) |>
+  pivot_wider(names_from = sentiment_true, values_from = share) |>
+  left_join(count(corpus, aspect_true, name = "tweets"), by = "aspect_true") |>
+  mutate(across(negative:positive, pct)) |>
+  kable_bankx()
+```
+
+```{r}
+#| label: fig-volume
+#| fig-cap: "Daily tweet volume with a LOESS smooth. The launch spike decays, and bursts follow the app release, the fee increase and the cashback boost."
+plot_volume(corpus)
+```
+
+## Annotation quality
+
+```{r}
+#| label: annotation
+lab <- filter(corpus, labelled)
+agree_first <- mean(lab$annot_1 == lab$annot_2)
+label_acc <- mean(lab$label == lab$sentiment_true)
+by_diff <- lab |>
+  group_by(difficulty) |>
+  summarise(n = n(), first_round_agreement = mean(annot_1 == annot_2),
+            label_accuracy = mean(label == sentiment_true))
+```
+
+First-round agreement between the two annotators is `r pct(agree_first)`, close to the 81.8% that @kazmaier2020 report for human annotators. After adjudication, the final labels agree with the true sentiment for `r pct(label_acc)` of tweets. The labels therefore contain irreducible noise: a perfect classifier would still disagree with them on roughly `r pct(1 - label_acc)` of tweets. @tbl-annotation shows that the noise is concentrated in the hard tweets.
+
+```{r}
+#| label: tbl-annotation
+#| tbl-cap: "Annotation quality by tweet difficulty."
+kable_bankx(by_diff)
+```
+
+For a labelled tweet, let $p = P(y_d = y_d^\star)$. Any classifier $\hat f$ with true accuracy $a^\star = P(\hat Y = Y^\star)$ has expected accuracy *against the labels* of
+$$
+P(\hat Y = Y) = a^\star p + P(\hat Y = Y,\ \hat Y \neq Y^\star),
+$$
+and the second term is small when label errors are not systematically aligned with model errors. Accuracy measured against annotations therefore underestimates true accuracy. Because we know $y^\star$, we report both in @sec-supervised.

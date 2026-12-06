@@ -1,0 +1,117 @@
+# Lexicon-based sentiment {#sec-lexicon}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+tar_load(c(lexicon_eval_valid, lexicon_eval_test, lexicon_all, labelled, corpus))
+```
+
+Lexicon-based methods score a tweet by adding up the *prior polarity* of its words [@huliu2004; @silge2017]. They need no labelled data, which makes them a natural first baseline.
+
+## Lexicons
+
+The **Bing** lexicon [@huliu2004], shipped with tidytext, labels `r format(nrow(tidytext::get_sentiments("bing")), big.mark = ",")` English words as positive or negative. We map these labels to values $v(w) \in \{-1, +1\}$.
+
+A general-purpose lexicon misses **domain-specific polarity** [@kazmaier2020]. *Declined*, *bounced* and *locked* are neutral in general English but negative in banking; *instant* and *convenient* are positive. A small **domain lexicon** is therefore curated by reading training-split tweets only, and it overrides Bing where the two overlap:
+
+```{r}
+#| echo: false
+show_source("domain_lexicon", "R/04_lexicon.R")
+```
+
+::: {.callout-note}
+**Licensing.** The AFINN [@nielsen2011] and NRC [@mohammad2013] lexicons used in the lecture notes are downloaded through the `textdata` package under their own licence terms (NRC is free for research use only), and the download asks for interactive consent. To keep the pipeline non-interactive and redistributable, only Bing (bundled with tidytext) is used here.
+:::
+
+## Scoring and negation
+
+Let tweet $d$ have tokens $w_{d1}, \dots, w_{dL_d}$ in their original order (stop words *kept*, so that negators are visible). Define the negation indicator
+$$
+\nu_{di} = \mathbb{1}\Big\{\exists\, k \in \{1, \dots, \omega\} : w_{d,i-k} \in \mathcal{N}\Big\},
+$$
+where $\mathcal{N}$ is the set of negators (*not, no, never, don't, can't, …*) and $\omega$ is the window length (here $\omega = 2$). The document score and its length-normalised version are
+$$
+S_d = \sum_{i=1}^{L_d} (-1)^{\nu_{di}}\, v(w_{di}), \qquad \tilde S_d = S_d / L_d,
+$$
+and the classification rule with a neutral band of half-width $\tau \ge 0$ is
+$$
+\hat y_d = \begin{cases} \text{positive} & S_d > \tau,\\ \text{negative} & S_d < -\tau,\\ \text{neutral} & |S_d| \le \tau. \end{cases}
+$$
+With $\tau = 0$ this is the counting rule of @huliu2004 and @kazmaier2020: more positive than negative words gives a positive tweet.
+
+```{r}
+#| echo: false
+show_source("negation_flags", "R/04_lexicon.R")
+```
+
+```{r}
+#| echo: false
+show_source("lexicon_scores", "R/04_lexicon.R")
+```
+
+## Evaluation metrics
+
+For a confusion matrix $C_{jk}$ (true class $j$, predicted class $k$) with $n = \sum_{jk} C_{jk}$:
+
+* **Accuracy:** $p_o = \sum_j C_{jj} / n$.
+* **Per-class precision and recall:** $P_j = C_{jj} / \sum_i C_{ij}$ and $R_j = C_{jj} / \sum_k C_{jk}$, with $F_{1,j} = 2P_jR_j/(P_j + R_j)$.
+* **Macro-F1:** $\frac{1}{|\mathcal C|}\sum_j F_{1,j}$. It weights each class equally, so the small neutral class counts as much as the large negative class.
+* **Cohen's kappa** [@cohen1960]: $\kappa = (p_o - p_e)/(1 - p_e)$ with $p_e = \sum_j (\sum_k C_{jk})(\sum_i C_{ij}) / n^2$. This is agreement beyond what the marginal distributions would produce by chance.
+
+```{r}
+#| echo: false
+show_source("class_metrics", "R/04_lexicon.R")
+```
+
+## Results
+
+Variants are compared on the **validation** split. The **test** split (the same one used for every model in @sec-supervised and @sec-neural) is reported for the final comparison.
+
+```{r}
+#| label: tbl-lexicon
+#| tbl-cap: "Lexicon variants on the validation and test splits (annotated labels)."
+bind_rows(
+  mutate(lexicon_eval_valid, split = "validation"),
+  mutate(lexicon_eval_test, split = "test")
+) |>
+  select(split, lexicon, negation, tau, accuracy, macro_f1, kappa) |>
+  arrange(split, desc(macro_f1)) |>
+  kable_bankx()
+```
+
+Three conclusions follow.
+
+1. **The domain lexicon matters most.** Adding about 35 banking-specific words raises macro-F1 by roughly ten points. Domain-specific polarity is the main weakness of general lexicons [@kazmaier2020].
+2. **Negation handling helps only slightly.** It fixes "not happy" and "no more crashes", but it also flips words wrongly (e.g. "no help … useless" within the window), and it cannot touch sarcasm.
+3. **A neutral band hurts.** With integer scores, $\tau = 1$ sends every tweet with net score $\pm 1$ to neutral, and most of those are polar.
+
+```{r}
+#| label: fig-lexicon-confusion
+#| fig-cap: "Confusion matrix of the best lexicon variant (Bing + domain, negation, $\\tau = 0$) on the test split."
+test <- filter(labelled, split == "test")
+sc <- lexicon_scores(test, build_lexicon(TRUE), negation = TRUE)
+pred <- classify_score(sc$score[match(test$tweet_id, sc$tweet_id)], 0)
+cm <- class_metrics(test$label, pred)$confusion
+as.data.frame(cm) |>
+  ggplot(aes(estimate, truth, fill = Freq)) +
+  geom_tile() + geom_text(aes(label = Freq), colour = "white") +
+  scale_fill_gradient(low = "grey70", high = "#1B2631") +
+  labs(x = "Predicted", y = "Annotated", fill = "Tweets")
+```
+
+## Where lexicons fail
+
+Because the difficulty mechanism of every tweet is known, we can locate the errors exactly:
+
+```{r}
+#| label: tbl-lexicon-difficulty
+#| tbl-cap: "Accuracy of the best lexicon by difficulty mechanism (all labelled tweets, true sentiment)."
+filter(corpus, labelled) |>
+  left_join(lexicon_all, by = "tweet_id") |>
+  group_by(difficulty) |>
+  summarise(n = n(), accuracy_vs_truth = mean(sentiment_lex == sentiment_true)) |>
+  kable_bankx()
+```
+
+Sarcastic tweets are scored *positive* almost by construction. Polar questions are scored as polar although they are neutral. Generic idioms ("here we go again") contain no lexicon words at all. These are exactly the cases where supervised models, which learn from context, should do better.

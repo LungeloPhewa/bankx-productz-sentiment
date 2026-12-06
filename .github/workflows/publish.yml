@@ -1,0 +1,57 @@
+# Build the Docker environment, reproduce the analysis from scratch, and
+# publish the rendered book to GitHub Pages. Runs on every push to main and
+# can be triggered manually. Because the whole pipeline runs from a clean
+# checkout inside the container, every successful run is also a handoff test.
+name: Reproduce and publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  reproduce:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image (cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: bankx-productz-sentiment:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Reproduce analysis and render book
+        run: docker run --rm -v "${{ github.workspace }}":/project bankx-productz-sentiment:ci make all
+
+      - name: Upload book
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _book
+
+  deploy:
+    needs: reproduce
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

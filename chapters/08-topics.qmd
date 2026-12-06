@@ -1,0 +1,176 @@
+# Topic models: what are customers talking about? {#sec-topics}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+tar_load(c(topic_dtm, lda_perplexity, lda_k, lda_fit, lda_terms, mou_fit, topic_terms,
+           topic_names, topic_agreement_lda, topic_agreement_mou))
+```
+
+Sentiment says *how* customers feel. Topic models say *what* they are talking about. Each tweet is treated as a draw from one or more latent topics, where a topic $k$ is a probability distribution $\boldsymbol\beta_k$ over the vocabulary. Because the data are simulated, we can check how well each model recovers the six true aspects.
+
+## The document–term matrix for topics
+
+Topics should describe *what* is discussed, not *how it is felt*. So, unlike in the sentiment models, the full stop-word list, all polar lexicon words, product and channel names, hashtags and mentions are removed. Following @kazmaier2020, only terms that occur in at least 5 tweets and in at most 50% of tweets are kept. The resulting matrix has `r format(topic_dtm$nrow, big.mark = ",")` documents and $V =$ `r topic_dtm$ncol` terms, with on average `r round(sum(topic_dtm$v) / topic_dtm$nrow, 1)` tokens per tweet.
+
+## From unigrams to LDA
+
+The lecture develops topic models by successively relaxing assumptions.
+
+**Unigram model.** All documents share one word distribution $\boldsymbol\beta$:
+$p(\mathbf{w}_d) = \prod_{j} \beta_j^{n_{dj}}$, and the MLE is $\hat\beta_j = \sum_d n_{dj} / \sum_{d,j'} n_{dj'}$.
+
+**Mixture of unigrams.** Each document has *one* latent topic $z_d \sim \text{Cat}(\boldsymbol\pi)$ and its words are drawn from $\boldsymbol\beta_{z_d}$:
+$$
+p(\mathbf{w}_d) = \sum_{k=1}^K \pi_k \prod_{j=1}^V \beta_{kj}^{n_{dj}}.
+$$
+
+**pLSI.** Each document has its own topic proportions $\boldsymbol\theta_d$ and each *word* has its own topic. The $\boldsymbol\theta_d$ are free parameters, so their number grows with $N$ and unseen documents cannot be scored.
+
+**LDA** [@blei2003]. Dirichlet priors make the model fully generative:
+$$
+\boldsymbol\beta_k \sim \text{Dir}(\eta),\quad \boldsymbol\theta_d \sim \text{Dir}(\alpha),\quad z_{di} \mid \boldsymbol\theta_d \sim \text{Cat}(\boldsymbol\theta_d),\quad w_{di} \mid z_{di} = k \sim \text{Cat}(\boldsymbol\beta_k).
+$$
+
+## Estimation
+
+### LDA by collapsed Gibbs sampling
+
+Integrating out $\boldsymbol\theta$ and $\boldsymbol\beta$ gives the collapsed sampler of @griffiths2004, which resamples each token's topic from
+$$
+p(z_{di} = k \mid \mathbf{z}_{-di}, \mathbf{w}) \propto \big(n_{dk}^{-di} + \alpha\big)\,\frac{n_{k,w_{di}}^{-di} + \eta}{n_{k\cdot}^{-di} + V\eta},
+$$
+where the counts $n^{-di}$ exclude the current token. After burn-in, $\hat\beta_{kj} = (n_{kj} + \eta)/(n_{k\cdot} + V\eta)$ and $\hat\theta_{dk} = (n_{dk} + \alpha)/(L_d + K\alpha)$. We use $\alpha = \eta = 0.1$. A small $\alpha$ suits tweets, which are short and usually about a single thing. Variational EM with an estimated $\alpha$ collapsed to near-uniform topics on these short documents during development, so the Gibbs sampler is used.
+
+### Mixture of unigrams by EM
+
+The mixture of unigrams has an incomplete-data likelihood that the EM algorithm [@dempster1977; @nigam2000] maximises by alternating two steps.
+
+* **E-step:** compute responsibilities
+$$
+r_{dk} = \frac{\pi_k \prod_j \beta_{kj}^{n_{dj}}}{\sum_{k'} \pi_{k'} \prod_j \beta_{k'j}^{n_{dj}}},
+$$
+evaluated in log space with the log-sum-exp trick.
+* **M-step:** maximise the expected complete-data log-likelihood with a Dirichlet smoothing term,
+$$
+\pi_k = \frac{1}{N}\sum_d r_{dk},\qquad \beta_{kj} = \frac{\sum_d r_{dk} n_{dj} + \eta}{\sum_d r_{dk} L_d + V\eta}.
+$$
+
+Each iteration cannot decrease the observed log-likelihood $\ell(\Theta) = \sum_d \log\sum_k \pi_k\prod_j\beta_{kj}^{n_{dj}}$; a unit test checks this numerically. EM converges to a local optimum, so the best of five random starts is kept.
+
+```{r}
+#| echo: false
+show_source("fit_mixture_unigrams", "R/08_topics.R")
+```
+
+```{r}
+#| label: fig-em-trace
+#| fig-cap: "Observed-data log-likelihood across EM iterations for the selected mixture of unigrams: monotone, as theory guarantees."
+tibble(iteration = seq_along(mou_fit$trace), loglik = mou_fit$trace) |>
+  ggplot(aes(iteration, loglik)) + geom_line() + geom_point(size = 0.8) +
+  labs(x = "EM iteration", y = expression(ell(Theta)))
+```
+
+## Choosing the number of topics
+
+**Held-out perplexity** of LDA, from 5-fold cross-validation,
+$$
+\text{perp}(\mathcal{D}_{\text{test}}) = \exp\Big\{-\frac{\sum_{d \in \text{test}}\log p(\mathbf{w}_d)}{\sum_{d \in \text{test}} L_d}\Big\},
+$$
+keeps decreasing as $K$ grows (@fig-perplexity), so it does not identify $K$. Extra topics always help predict held-out words a little.
+
+```{r}
+#| label: fig-perplexity
+#| fig-cap: "Five-fold cross-validated held-out perplexity of LDA (mean ± 1 SE)."
+lda_perplexity |>
+  ggplot(aes(k, mean)) +
+  geom_line() + geom_pointrange(aes(ymin = mean - se, ymax = mean + se)) +
+  scale_x_continuous(breaks = 2:10) +
+  labs(x = "Number of topics K", y = "Held-out perplexity")
+```
+
+Instead we use the **Bayesian information criterion** [@schwarz1978] of the mixture of unigrams, which has a proper likelihood and a known parameter count, $(K - 1) + K(V - 1)$:
+$$
+\text{BIC}(K) = -2\,\ell(\hat\Theta_K) + \big[(K-1) + K(V-1)\big]\log N.
+$$
+
+```{r}
+#| label: fig-bic
+#| fig-cap: "BIC of the mixture of unigrams by K. The minimum is marked."
+lda_k$table |>
+  ggplot(aes(k, bic)) + geom_line() + geom_point() +
+  geom_point(data = filter(lda_k$table, k == lda_k$k), colour = "#C0392B", size = 4) +
+  scale_x_continuous(breaks = lda_k$table$k) +
+  labs(x = "K", y = "BIC")
+```
+
+BIC selects $K =$ `r lda_k$k`, and the same $K$ is used for LDA. In the simulation the true number of aspects is 6.
+
+## Interpreting topics: relevance
+
+Ranking terms by $\hat\beta_{kj}$ alone favours globally common words. @sievert2014 propose the **relevance**
+$$
+r(w, k \mid \lambda) = \lambda\log\hat\beta_{kw} + (1 - \lambda)\log\frac{\hat\beta_{kw}}{p_w},
+$$
+which interpolates between probability ($\lambda = 1$) and lift ($\lambda = 0$); @kazmaier2020 use the same measure. We take $\lambda = 0.6$.
+
+```{r}
+#| label: tbl-topics-mou
+#| tbl-cap: "Mixture-of-unigrams topics: ten most relevant terms ($\\lambda = 0.6$), estimated mixture weight $\\hat\\pi_k$ and assigned name."
+topic_terms |>
+  group_by(topic) |>
+  summarise(terms = paste(term, collapse = ", ")) |>
+  left_join(topic_names, by = "topic") |>
+  mutate(pi_hat = round(mou_fit$pi[topic], 3)) |>
+  select(topic_label, pi_hat, terms) |>
+  kable_bankx()
+```
+
+```{r}
+#| label: tbl-topics-lda
+#| tbl-cap: "LDA topics: ten most relevant terms ($\\lambda = 0.6$)."
+lda_terms |>
+  group_by(topic) |>
+  summarise(terms = paste(term, collapse = ", ")) |>
+  kable_bankx()
+```
+
+Topics are named by an explicit rule: a topic gets the aspect whose keyword list overlaps most with its relevant terms (`name_topics()`), and its label adds the two most relevant non-keyword terms. Writing the naming step down as code makes it reproducible and open to criticism.
+
+## Validation against the true aspects
+
+Each tweet is assigned to its dominant topic, $\hat z_d = \arg\max_k \hat\theta_{dk}$ for LDA or $\arg\max_k r_{dk}$ for the mixture. The partition is compared with the true aspects using **purity**, $\frac{1}{N}\sum_k \max_a |\{d : \hat z_d = k, A_d = a\}|$, and the **adjusted Rand index** [@hubert1985]:
+$$
+\text{ARI} = \frac{\sum_{ka}\binom{n_{ka}}{2} - \big[\sum_k\binom{n_{k\cdot}}{2}\sum_a\binom{n_{\cdot a}}{2}\big]/\binom{N}{2}}{\tfrac12\big[\sum_k\binom{n_{k\cdot}}{2} + \sum_a\binom{n_{\cdot a}}{2}\big] - \big[\sum_k\binom{n_{k\cdot}}{2}\sum_a\binom{n_{\cdot a}}{2}\big]/\binom{N}{2}},
+$$
+which equals 1 for identical partitions and has expectation 0 under random labelling.
+
+```{r}
+#| label: tbl-topic-validation
+#| tbl-cap: "Recovery of the true aspects by the two topic models."
+tibble(model = c("LDA (Gibbs)", "Mixture of unigrams (EM)"),
+       K = lda_k$k,
+       purity = c(topic_agreement_lda$purity, topic_agreement_mou$purity),
+       ARI = c(topic_agreement_lda$ari, topic_agreement_mou$ari)) |>
+  kable_bankx()
+```
+
+```{r}
+#| label: fig-topic-heatmap
+#| fig-cap: "Contingency table of mixture-of-unigrams topics (rows) against true aspects (columns), as row proportions."
+as.data.frame(topic_agreement_mou$table) |>
+  group_by(topic) |>
+  mutate(share = Freq / sum(Freq)) |>
+  ungroup() |>
+  left_join(mutate(topic_names, topic = factor(topic)), by = "topic") |>
+  ggplot(aes(aspect, topic_label, fill = share)) +
+  geom_tile() +
+  geom_text(aes(label = scales::percent(share, 1)), size = 3, colour = "white") +
+  scale_fill_gradient(low = "grey85", high = "#1B4F72", labels = scales::percent) +
+  labs(x = "True aspect", y = "Topic", fill = "Row share")
+```
+
+The **mixture of unigrams recovers the aspects better than LDA**. This is not an accident. A tweet has about four content words after filtering, so LDA has almost no information with which to estimate a separate $\boldsymbol\theta_d$ for each document. The single-topic assumption is closer to how a tweet is written and pools strength across documents. This matches the short-text clustering literature [@yin2014]. Both models merge or split some aspects. Service splits into "waiting" and "call centre/branch" sub-themes, and the small security aspect is absorbed by its neighbours. An analyst without ground truth would see this as a topic about long waits and a topic about channels, which is a useful distinction in its own right.
+
+The mixture-of-unigrams topics are used for the insights in the next chapter.

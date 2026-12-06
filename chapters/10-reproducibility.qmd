@@ -1,0 +1,306 @@
+# Reproducibility {#sec-repro}
+
+```{r}
+#| label: setup
+#| include: false
+source("_common.R")
+tar_load(c(repro, versions))
+```
+
+A result that cannot be regenerated cannot be checked, extended or trusted, and in a bank it cannot be audited. This chapter sets out how the project is built so that **anyone with the repository can regenerate every number, table and figure in this report from scratch**, and how that claim is tested.
+
+## What "reproducible" means here
+
+Following the lecture notes, an analysis is *reproducible* if someone can take
+
+$$
+\underbrace{\text{inputs}}_{\text{data}} + \underbrace{\text{code}}_{\text{R/, \_targets.R}} + \underbrace{\text{instructions}}_{\text{README, Makefile}} + \underbrace{\text{software}}_{\text{renv.lock, requirements.txt, Dockerfile}}
+$$
+
+and obtain the same results, allowing for small numerical differences where appropriate. That someone might be a reviewer, a model-risk team, or the author in six months.
+
+Two related properties should be kept apart. A reproducible analysis can still be *wrong*, for instance through a coding error or an unsuitable model. Reproducibility makes errors *findable*; it does not prevent them. That is why the project also has unit tests and validates every method against the simulated truth.
+
+## Threats to reproducibility and how each is controlled
+
+| Threat | Example failure | Control in this project |
+|---|---|---|
+| Input data change | CSV edited or re-exported | Data generated once by `data-raw/`; MD5 checksum verified on every read (`read_corpus()`) |
+| Order of operations | A step run by hand in the console | Every step is a target in `_targets.R`; Quarto only *reads* results |
+| File paths | `setwd("C:/Users/...")` | RStudio project + relative paths; `execute-dir: project` in `_quarto.yml` |
+| Random numbers | Different train/test split on rerun | Fixed RNG *kind* and per-task seeds (@sec-repro-rng) |
+| R package versions | `glmnet` default changes | `renv.lock` with exact versions and sources |
+| Python / TensorFlow | Keras 3 API changes | `requirements.txt` with pinned versions |
+| External software | Different Quarto or Pandoc | Quarto version pinned in the Dockerfile |
+| System libraries, OS, locale | GSL version, UTF-8 handling of emojis | Docker image based on `rocker/r-ver:4.5.3`; `LANG=en_US.UTF-8`; `TZ` fixed |
+| Floating-point / parallelism | Non-deterministic multi-threaded reductions in TensorFlow | Deterministic ops, single thread, oneDNN off (@sec-repro-rng) |
+| Workspace state | Objects left over in `.RData` | `.Rproj` never saves or restores the workspace; rendering runs in fresh R sessions |
+| Undocumented knowledge | "You need to run X first" | `Makefile`, README and CI run everything from a clean clone |
+
+: Inventory of threats and controls. {#tbl-threats}
+
+## Project structure
+
+```text
+bankx-productz-sentiment/
+├── R/                       # all analysis code, one script per task, roxygen docstrings
+│   ├── 00_utils.R           #   constants, seeds, theme
+│   ├── 01_simulate.R        #   data generating process
+│   ├── 02_preprocess.R      #   regex cleaning, tokenisation, stop words
+│   ├── 03_explore.R         #   frequencies, weighted log-odds, n-grams
+│   ├── 04_lexicon.R         #   lexicons, negation, metrics
+│   ├── 05_features.R        #   splits, BoW / TF-IDF matrices
+│   ├── 06_models.R          #   naive Bayes, elastic net, CART
+│   ├── 07_neural.R          #   keras3 sequence models
+│   ├── 08_topics.R          #   LDA, mixture of unigrams (EM), BIC
+│   ├── 09_insights.R        #   ITS, multinomial logit, NB GLM, priority
+│   └── 10_reporting.R       #   tables, deployment, reproducibility checks
+├── data-raw/simulate_corpus.R   # creates the input data (run once)
+├── data/raw/                # input CSV + MD5 checksum (committed)
+├── tests/testthat/          # unit tests
+├── _targets.R               # the pipeline: inputs → results
+├── chapters/, index.qmd     # the report (reads results only)
+├── _quarto.yml, _common.R   # book configuration and shared chapter setup
+├── renv.lock, .Rprofile, renv/   # R environment
+├── requirements.txt         # Python environment
+├── Dockerfile, .dockerignore     # full computational environment
+├── Makefile                 # one command per stage
+└── .github/workflows/publish.yml # CI: rebuild, reproduce, publish
+```
+
+The design has a **one-way flow**. `data-raw/` produces `data/raw/`. The pipeline reads `data/raw/` and writes only to its store, `_targets/`. The report reads only from that store. No chapter recomputes an expensive result, so the report and the pipeline cannot disagree. This is the "one clear route from inputs to the final report" recommended in the lecture notes.
+
+## Code as documented functions
+
+Every computation is a function in `R/` with a roxygen docstring: title, description, mathematical definition in `\deqn{}`, `@param`, `@return` and, where useful, `@examples`. The pipeline and the chapters only *call* these functions. This gives four benefits:
+
+1. **One definition per computation.** For example, the TF-IDF formula exists in exactly one place (`represent()`).
+2. **Testability.** Pure functions can be unit-tested.
+3. **Readable chapters.** The report shows the actual source of a function with `show_source()`, rather than a copy that could drift out of date.
+4. **Packaging.** If the functions were needed elsewhere in the bank, the scripts could become an R package (Lecture 10): `DESCRIPTION` already declares the dependencies.
+
+```{r}
+#| echo: false
+show_source("show_source", "R/10_reporting.R")
+```
+
+## Randomness {#sec-repro-rng}
+
+### The R random-number generator
+
+R's default RNG kinds have changed between versions (for example, `sample()` changed in R 3.6.0). `set_rng()` therefore fixes the generator explicitly before seeding:
+
+```{r}
+#| echo: false
+show_source("set_rng", "R/00_utils.R")
+```
+
+### Independent streams per task
+
+A single global seed set once at the top of a script makes every later draw depend on everything earlier: inserting one extra random draw changes all downstream results. Instead, every stochastic task gets its own seed, derived deterministically from a project seed $S_0 = 20250201$ and the task's name. Writing the name's UTF-8 code points as $b_1, \dots, b_m$,
+$$
+s_{\text{task}} = \Big(S_0 + \sum_{i=1}^m i\, b_i\Big) \bmod (2^{31} - 1).
+$$
+The position weight $i$ means that anagrams get different seeds. Adding a new task cannot change the random stream of an existing one.
+
+```{r}
+#| label: tbl-seeds
+#| tbl-cap: "Seeds of the stochastic tasks."
+tibble(task = c("simulate", "split", "glmnet", "rpart", "keras", "lda", "lda_cv", "mou")) |>
+  mutate(seed = vapply(task, task_seed, integer(1))) |>
+  kable_bankx()
+```
+
+`targets` additionally gives each target its own seed derived from `tar_option_set(seed = ...)` and the target name, so even a function that forgot to set a seed would be reproducible within the pipeline.
+
+### Neural networks
+
+TensorFlow is the hardest component to make deterministic, because many CPU and GPU kernels use multi-threaded reductions whose summation order, and hence floating-point rounding, varies between runs. `configure_tensorflow()` requests deterministic operations, a single thread, disables oneDNN graph rewrites and hides GPUs. `keras3::set_random_seed()` then seeds R, Python, NumPy and TensorFlow at once.
+
+```{r}
+#| echo: false
+show_source("configure_tensorflow", "R/07_neural.R")
+```
+
+With these settings, reruns on the same image and hardware give identical results. Across different CPUs, results may still differ in the last few digits of the weights, and occasionally in a borderline prediction. This is the "small numerical differences" caveat in the definition above, and it is why the deployed model is chosen by validation metrics that are robust to such differences.
+
+## Data provenance and integrity
+
+The corpus is created by `data-raw/simulate_corpus.R` and committed together with its MD5 checksum. `read_corpus()` refuses to proceed if the file does not match the checksum, so the analysis can never run silently on a modified input.
+
+```{r}
+#| echo: false
+show_source("read_corpus", "R/01_simulate.R")
+```
+
+## The pipeline
+
+`targets` [@landau2021] records the dependency graph between steps, hashes each target's code and inputs, and on rerun skips every target whose upstream dependencies have not changed. A one-line edit to the priority-matrix function therefore reruns one target, not the three-minute neural-network fits. Because the input CSV is declared with `format = "file"`, `targets` tracks its *contents*, not just its name.
+
+```{r}
+#| label: fig-dag
+#| echo: false
+#| output: asis
+mm <- targets::tar_mermaid(targets_only = TRUE, legend = FALSE, color = FALSE)
+cat("```{mermaid}\n%%| echo: false\n%%| fig-cap: \"Dependency graph of the targets pipeline.\"\n%%| label: fig-dag-graph\n",
+    paste(mm, collapse = "\n"), "\n```\n", sep = "")
+```
+
+```{r}
+#| label: tbl-manifest
+#| tbl-cap: "The pipeline manifest: every target and the function call that produces it."
+targets::tar_manifest(fields = command) |>
+  mutate(command = substr(gsub("\\s+", " ", command), 1, 90)) |>
+  kable_bankx()
+```
+
+```{r}
+#| label: tbl-timing
+#| tbl-cap: "The ten slowest targets in the last pipeline run."
+targets::tar_meta(fields = c(seconds, bytes)) |>
+  filter(!is.na(seconds)) |>
+  arrange(desc(seconds)) |>
+  slice_head(n = 10) |>
+  kable_bankx(digits = 2)
+```
+
+## The software environment
+
+### R packages: renv
+
+`renv` [@renv] gives the project its own package library and records, in `renv.lock`, the exact version and source of every package, including recursive dependencies. Two operations go in opposite directions:
+
+| Command | Direction | When |
+|---|---|---|
+| `renv::snapshot()` | project library → `renv.lock` | after a *working* change to the packages used |
+| `renv::restore()` | `renv.lock` → project library | on a new machine, in Docker, after `git pull` |
+| `renv::status()` | compares both, changes nothing | before and after any change |
+
+: The renv workflow. {#tbl-renv}
+
+Packages are declared explicitly in `DESCRIPTION` (`snapshot.type = "explicit"`). `DESCRIPTION` states *which* packages the project needs; `renv.lock` states *exactly which versions* produced this report. Two packages are not installed from CRAN: `keras3` is pinned to a GitHub tag and commit, and its dependency `dotty` to a commit. The lockfile records the commit SHA, so `restore()` can always retrieve the exact source.
+
+```{r}
+#| label: tbl-lock
+#| tbl-cap: "Extract from renv.lock (selected packages)."
+lock <- jsonlite::fromJSON("renv.lock", simplifyVector = FALSE)
+pk <- c("tidytext", "topicmodels", "glmnet", "keras3", "targets", "renv", "yardstick")
+tibble(package = pk,
+       version = vapply(pk, function(p) lock$Packages[[p]]$Version, character(1)),
+       source = vapply(pk, function(p) lock$Packages[[p]]$Source, character(1)),
+       commit = vapply(pk, function(p) substr(lock$Packages[[p]]$RemoteSha %||% "", 1, 10), character(1))) |>
+  kable_bankx()
+```
+
+### Python
+
+`keras3` drives TensorFlow through `reticulate`. The Python side is pinned in `requirements.txt` (TensorFlow 2.21.0, Keras 3.15.1, NumPy 2.4.6) and installed into a virtual environment that `RETICULATE_PYTHON` points to.
+
+### Versions used to render this report
+
+```{r}
+#| label: tbl-versions
+#| tbl-cap: "Software versions in the session that rendered this report."
+kable_bankx(versions)
+```
+
+## Docker: the whole environment
+
+`renv` cannot pin R itself, Quarto, Python, compilers, or system libraries such as GSL (needed by `topicmodels`). Docker can [@boettiger2015; @boettiger2017]. A **Dockerfile** is a recipe; building it gives an **image**; running an image gives a **container**. The image is layered from the least to the most frequently changed component, so editing analysis code does not trigger a rebuild of R, Quarto or TensorFlow:
+
+```{r}
+#| echo: false
+#| class-output: dockerfile
+cat(readLines("Dockerfile"), sep = "\n")
+```
+
+Design choices:
+
+* **`rocker/r-ver:4.5.3`** pins R and the Ubuntu release. For bit-level reproducibility the tag can be replaced by an image *digest* (`@sha256:…`), because a tag can be rebuilt but a digest cannot.
+* **Environment variables** fix the locale (UTF-8 is essential for emojis), the time zone, the TensorFlow determinism settings and the paths renv and reticulate use.
+* **Code is copied last.** The analysis code is *not* baked into the image for reuse. In normal use the project folder is mounted (`-v "$PWD":/project`), so the container provides the *environment* and the repository provides the *analysis*. Outputs appear on the host.
+
+The **analysis scripts are called from inside the container in exactly the same way as on a laptop**. The container runs `make all`, which runs the tests, `targets::tar_make()` (which sources the documented scripts in `R/`) and `quarto render` (whose chapters call the same functions through `_common.R`).
+
+## Automation
+
+### Makefile
+
+```{r}
+#| echo: false
+#| class-output: makefile
+cat(readLines("Makefile"), sep = "\n")
+```
+
+### Continuous integration and publishing
+
+`.github/workflows/publish.yml` runs on every push to `main`:
+
+1. Build the Docker image, with layer caching.
+2. Run `make all` inside it on a clean checkout: tests, pipeline, render.
+3. Upload `_book/` and deploy it to GitHub Pages.
+
+So the website is published **programmatically**, never by uploading files by hand, and every published version is evidence that a clean machine could reproduce the report from the repository alone.
+
+## Unit tests
+
+```{r}
+#| label: tbl-tests
+#| tbl-cap: "Unit test results (run while rendering this chapter)."
+res <- testthat::test_dir("tests/testthat", reporter = "silent", stop_on_failure = FALSE)
+as.data.frame(res) |>
+  transmute(file, test, expectations = nb, failed, skipped, error) |>
+  kable_bankx()
+```
+
+The tests check hand-calculable quantities (naive Bayes posteriors, macro-F1, kappa, ARI), mathematical guarantees (EM's monotone likelihood), invariants (softmax rows sum to one; retweets ≤ likes), and determinism (the simulator returns identical output for the same seed).
+
+## Reproducibility checks performed by the pipeline
+
+```{r}
+#| label: tbl-repro-checks
+#| tbl-cap: "Automated reproducibility checks (target `repro`)."
+kable_bankx(repro$checks)
+```
+
+```{r}
+#| label: tbl-checksums
+#| tbl-cap: "MD5 checksums of the input data and the analysis scripts used for this render."
+kable_bankx(repro$checksums)
+```
+
+The first check is the strongest. The pipeline **re-simulates the entire corpus from its seed** and confirms that the result is bit-identical to the committed CSV.
+
+## Version control workflow
+
+The project is developed on GitHub with one focused commit per day per task (see `docs/commit-plan.md`). Each commit message states *what* changed and *why*, using the conventional prefixes `feat:`, `fix:`, `docs:`, `test:`, `build:` and `ci:`. The commit that accompanies each result changes the lockfile and the code together. A tagged release (`v1.0.0`) identifies the exact version behind a published report. Because a branch keeps moving and is not a permanent record, the release can also be archived with a DOI (e.g. on Zenodo).
+
+## A handoff checklist
+
+To test the handoff, a reviewer with Docker and Git should be able to run:
+
+```bash
+git clone https://github.com/LungeloPhewa/bankx-productz-sentiment.git
+cd bankx-productz-sentiment
+make docker-build      # ~10-15 min the first time
+make docker-run        # tests + pipeline + render, ~5 min
+open _book/index.html
+```
+
+or, without Docker, with R 4.5.3, Quarto 1.11.9 and Python 3.11+:
+
+```bash
+Rscript -e 'renv::restore()'
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+export RETICULATE_PYTHON="$PWD/.venv/bin/python"
+make all
+```
+
+Numerical results should agree with this report to within floating-point tolerance. The HTML files themselves need not be byte-identical, because they embed render dates.
+
+## Limitations
+
+* **Hardware-level determinism** of TensorFlow across CPU types is not guaranteed (see @sec-repro-rng).
+* **Image tags are mutable.** Pinning the base image by digest and archiving the built image (e.g. in GitHub Container Registry) would close this gap.
+* **External resources at build time.** `renv::restore()` and `pip install` download from package repositories, which could in principle withdraw a version. Long-term preservation would vendor the source tarballs or archive the built image.
+* **Development environment.** The development environment for this report used conda-forge builds of the same package versions (see @tbl-versions). Docker restores them from CRAN and PyPI. The versions match, but the compiled binaries are not identical; this is a second-order source of numerical difference.

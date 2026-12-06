@@ -1,0 +1,19 @@
+# Use of AI {#sec-ai}
+
+## Statement on the use of generative AI
+
+A generative AI assistant (Claude, by Anthropic) was used during this project to:
+
+* draft the simulation design, analysis scripts, unit tests and pipeline configuration;
+* draft the text and mathematical exposition of the chapters;
+* draft the reproducibility infrastructure (renv, Dockerfile, Makefile, GitHub Actions workflow).
+
+As the author, I:
+
+* specified the project, its scope and the text-analysis methods to be covered;
+* reviewed, ran and verified the code, and checked the reported numbers against the pipeline outputs;
+* checked the derivations and the references.
+
+AI output was treated as a draft. All results in this report are produced by the code in the repository and can be regenerated with `make all` (@sec-repro). I take full responsibility for the content.
+
+All sources are cited and referenced. The data are simulated; BankX and Product Z are fictitious.
