@@ -39,6 +39,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libgsl-dev libxml2-dev libcurl4-openssl-dev libssl-dev \
       libfontconfig1-dev libfreetype6-dev libharfbuzz-dev libfribidi-dev \
       libpng-dev libjpeg-dev libtiff5-dev libicu-dev zlib1g-dev \
+      libuv1-dev libglpk-dev libgmp-dev \	
       python3 python3-venv python3-dev \
       make git curl ca-certificates locales \
     && sed -i 's/# en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen && locale-gen \
