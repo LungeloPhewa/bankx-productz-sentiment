@@ -19,7 +19,7 @@ The corpus is **simulated** from an explicit hierarchical generative model (`R/0
 |---|---|
 | Can a dictionary do the job? | No: the best lexicon reaches a macro-F1 of 0.65 on held-out tweets; a convolutional network reaches 0.91 |
 | What hurts the product most? | Fees: 63% of fee-related tweets are negative. The app generates the most volume |
-| Did the App v2.0 release matter? | Yes: an interrupted time series finds a jump in the log-odds of a negative app tweet of 1.09 at release, reversed (−1.82) by the hot-fix, with the damage concentrated on Android (odds ratio 1.86 vs iOS) |
+| Did the App v2.0 release matter? | Yes: an interrupted time series finds a jump in the log-odds of a negative app tweet of about 1.1 at release, reversed (about −1.8) by the hot-fix, with the damage concentrated on Android (odds ratio 1.86 vs iOS) |
 | Does negativity spread? | Negative tweets receive about twice as many likes as neutral ones, holding followers and channel fixed (negative binomial) |
 | Can topics be recovered from tweets? | A mixture of unigrams recovers the true aspects better than LDA (adjusted Rand index 0.66) |
 
